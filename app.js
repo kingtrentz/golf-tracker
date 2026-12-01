@@ -1414,12 +1414,14 @@ function holeWinSets(players, vals, pops) {
 }
 const holesWon = (players, sets) => Object.fromEntries(players.map(p => [p, sets.filter(w => w && w.includes(p)).length]));
 const cardHoleWins = (card, pops, players = card.players) => holeWinSets(players, Object.fromEntries(players.map(s => [s, holeVals(card, s)])), pops);
-const cardPairs = card => { const pp = matchPops(card);
-  return pairsOf(card.players).map(([a, b]) => matchPlay(a, b, holeVals(card, a), holeVals(card, b), cardCh(card, a), cardCh(card, b), card.pars, card.sis, pp[a], pp[b])); };
+// Each pair's own match. In match play the pair plays off the full handicap difference
+// between the two (same as the money); other games use the group strokes.
+const cardPairs = card => { const pp = matchPops(card), own = cardGame(card) === "match";
+  return pairsOf(card.players).map(([a, b]) => matchPlay(a, b, holeVals(card, a), holeVals(card, b), cardCh(card, a), cardCh(card, b), card.pars, card.sis, own ? null : pp[a], own ? null : pp[b])); };
 // ---------- bets: front 9, back 9, game, presses ----------
 // Each pair plays its own bets (with 3 players that's three side games).
-// A leg is scored the same way as the round: match play holes won with group
-// strokes, or net/gross strokes for stroke play. Ties push. A press is a new bet
+// A leg is scored the same way as the round: match play holes won with pair
+// strokes (full difference), or net/gross strokes for stroke play. Ties push. A press is a new bet
 // from a hole to the end of that nine (or the game).
 const BET_DEFAULT = CFG.bets || { front: 5, back: 5, game: 10 };
 // The money can be scored its own way (bets.scoring); left blank it follows the round's game.
@@ -1428,8 +1430,28 @@ const moneyPops = card => matchPops(card, moneyGame(card));
 const money = n => (n < 0 ? "-" : "") + "$" + (Math.abs(n) % 1 ? Math.abs(n).toFixed(2) : Math.abs(n));
 const SEG_NAME = { front: "Front 9", back: "Back 9", game: "Game" };
 const segRange = (seg, n) => seg === "front" ? [0, 9] : seg === "back" ? [9, 18] : [0, n];
+// Pair strokes for a match-play bet: each pair plays its own match, so the higher
+// handicap gets the full difference between the two, on the hardest holes.
+function pairPops(card, a, b) {
+  const n = card.pars.length, si = strokeIndex(card.pars, card.sis), d = (cardCh(card, a) ?? 0) - (cardCh(card, b) ?? 0);
+  return { [a]: card.pars.map((_, i) => d > 0 ? strokesOn(d, si[i], n) : 0), [b]: card.pars.map((_, i) => d < 0 ? strokesOn(-d, si[i], n) : 0) };
+}
+// Settle up in the fewest payments: add up everyone's pair results, then the biggest
+// loser pays the biggest winner until everyone is square.
+function fewestPays(net) {
+  const c = Object.entries(net).map(([s, v]) => [s, Math.round(v * 100)]);
+  const up = c.filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]), dn = c.filter(x => x[1] < 0).map(([s, v]) => [s, -v]).sort((x, y) => y[1] - x[1]);
+  const pays = []; let i = 0, j = 0;
+  while (i < dn.length && j < up.length) {
+    const amt = Math.min(dn[i][1], up[j][1]);
+    pays.push({ from: dn[i][0], to: up[j][0], amt: amt / 100 }); dn[i][1] -= amt; up[j][1] -= amt;
+    if (!dn[i][1]) i++; if (!up[j][1]) j++;
+  }
+  return pays;
+}
 function betLeg(card, pops, a, b, from, to) {
   const va = holeVals(card, a), vb = holeVals(card, b), gm = moneyGame(card);
+  if (gm === "match") pops = pairPops(card, a, b);
   const gross = gm === "stroke" || gm === "gross", mp = gm === "match", sk = gm === "skins", sf = gm === "stableford";
   let d = 0, thru = 0, pot = 1;
   for (let i = from; i < to; i++) {
@@ -1471,17 +1493,18 @@ function settleBets(card) {
     legs.forEach(l => { if (l.winner) bal += l.winner === a ? l.amt : -l.amt; });
     return { a, b: c, legs, bal };
   });
-  const net = Object.fromEntries(bettors(card).map(s => [s, 0])), pays = [];
+  // owed: what each pair owes the other. pays: the same money settled in the fewest payments.
+  const net = Object.fromEntries(bettors(card).map(s => [s, 0])), owed = [];
   pairs.forEach(p => {
     if (!p.bal) return;
     const to = p.bal > 0 ? p.a : p.b, from = to === p.a ? p.b : p.a, amt = Math.abs(p.bal);
-    net[to] += amt; net[from] -= amt; pays.push({ from, to, amt });
+    net[to] += amt; net[from] -= amt; owed.push({ from, to, amt });
   });
-  return { pairs, net, pays, done: pairs.every(p => p.legs.every(l => l.done)) };
+  return { pairs, net, owed, pays: fewestPays(net), done: pairs.every(p => p.legs.every(l => l.done)) };
 }
 // ---------- pot: everyone in the money buys in once; the best result in the round's game takes it ----------
 // Scored by the money's own scoring (moneyGame). Stroke play: lowest gross. Net: lowest net. Stableford: most points. Skins: most skins.
-// Match play: most holes won (tied for the best net on a hole and beating at least one other player counts).
+// Match play: most matches won across the pairings, then most holes up overall.
 // Ties split the pot. It only pays once everyone in it has finished every hole.
 const POT_DEFAULT = (CFG.bets && CFG.bets.pot) || 10;
 function potRows(card) {
@@ -1489,8 +1512,10 @@ function potRows(card) {
   if (gm === "stableford") return P.map(s => { const v = stableford(holeVals(card, s), card.pars, card.sis, null, pops[s]).pts; return { s, k: [v], show: `${v} pt${v === 1 ? "" : "s"}` }; });
   if (gm === "skins") { const sk = cardSkins(card, pops); return P.map(s => { const v = sk.skins[s] || 0; return { s, k: [v], show: `${v} skin${v === 1 ? "" : "s"}` }; }); }
   if (gm === "match") {
-    const hw = holesWon(P, cardHoleWins(card, pops, P));
-    return P.map(s => ({ s, k: [hw[s]], show: `${hw[s]} hole${hw[s] === 1 ? "" : "s"} won` }));
+    const w = Object.fromEntries(P.map(s => [s, 0])), up = { ...w };
+    pairsOf(P).forEach(([a, b]) => { const pr = matchPlay(a, b, holeVals(card, a), holeVals(card, b), cardCh(card, a), cardCh(card, b), card.pars, card.sis, pops[a], pops[b]);
+      up[a] += pr.up; up[b] -= pr.up; if (pr.up > 0) w[a]++; else if (pr.up < 0) w[b]++; });
+    return P.map(s => ({ s, k: [w[s], up[s]], show: `${w[s]} won · ${up[s] > 0 ? "+" : ""}${up[s]}` }));
   }
   // Stroke (gross) has no strokes in matchPops; net takes the group strokes off.
   return P.map(s => { let t = 0; holeVals(card, s).forEach((v, i) => { if (v != null) t += v - pops[s][i] - card.pars[i]; });
@@ -1545,7 +1570,7 @@ function betsBox(card) {
 }
 // Stake inputs used on Start match, Start a scorecard, and Change bets.
 // Two games: Nassau (each pair plays front, back and game, with presses) or a Pot (one buy-in each).
-const BET_NOTE = { nassau: "Each pair plays its own bets. Ties push. Press anytime from the Live tab.",
+const BET_NOTE = { nassau: "Each pair plays its own bets (in match play off the full handicap difference between the two). Ties push. Settles up in the fewest payments. Press anytime from the Live tab.",
   pot: "Everyone in the money buys in once. Best score takes the pot, ties split. Most you can lose is the buy-in." };
 function betFields(b, holes) {
   const on = b !== null && b !== undefined ? !!b : true; b = b || BET_DEFAULT;
@@ -1660,12 +1685,13 @@ async function unpress(id, pi) {
   const presses = (card.bets.presses || []).filter((_, i) => i !== pi);
   try { await saveBets(card, { ...card.bets, presses }); } catch (err) { toast("Couldn't save: " + errMsg(err)); }
 }
-// All-time money from finished matches (matches.bets.result.pays).
+// All-time money from finished matches (matches.bets.result). Uses what each pair owed
+// (result.owed) when it's there, so head to head money stays pair by pair after a settle-up.
 function moneyLedger() {
   const net = Object.fromEntries(PLAYERS.map(p => [p.slug, 0])), pair = {};
   let games = 0;
   for (const m of state.matches) {
-    const pays = m.status === "final" && m.bets?.result?.pays;
+    const pays = m.status === "final" && (m.bets?.result?.owed || m.bets?.result?.pays);
     if (!pays) continue;
     games++;
     for (const x of pays) {
@@ -1682,7 +1708,7 @@ const moneySigned = v => v > 0 ? "+" + money(v) : money(v);
 // Who paid whom after a round, typed in (rounds without a live card, or fixes).
 function moneyForm(mt) {
   if (!editing()) return phraseForm(() => moneyForm(mt));
-  const old = mt.bets?.result?.pays || [];
+  const old = mt.bets?.result?.owed || mt.bets?.result?.pays || [];
   const pairs = pairsOf(mt.players);
   openModal(`<h2>Money</h2><p class="hint">${fmtDate(mt.scheduled_for)}${mt.course_name ? " · " + esc(mt.course_name) : ""}</p>
     <form id="mf">
@@ -1758,7 +1784,7 @@ function confirmCard(m, step1, d, go) {
       <table class="t cplayers"><thead><tr><th></th><th class="n">Index</th><th class="n">Course hcp</th>${G.length > 1 && !isGross ? `<th class="n">Strokes</th>` : ""}</tr></thead><tbody>
         ${rows.map(x => `<tr><td>${dot(x.s)}${esc(pname(x.s))}</td><td class="n">${fmtIdx(x.h.index)}</td><td class="n">${isGross ? `<span class="muted">–</span>` : `<input type="number" class="ch-in" data-ch="${x.s}" inputmode="numeric" min="-10" max="54" value="${x.ch ?? ""}" aria-label="${esc(pname(x.s))} course handicap">`}</td>${G.length > 1 && !isGross ? `<td class="n"><b>${x.got || "–"}</b></td>` : ""}</tr>`).join("")}
       </tbody></table>
-      <p class="hint">${d.solo && d.players.length === 1 ? "Solo round: your gross score goes on your tab and moves your handicap." : d.solo ? `Individual round: only ${esc(pname(d.players[0]))}'s score goes on a tab and moves a handicap. Guests stay on the scorecard. ${isGross ? "" : "Strokes work like any game."}` : isGross ? "Gross stroke play: playing straight up, no handicap strokes." : `${G.length > 1 ? (rows.some(x => x.got) ? "Strokes come off the lowest handicap in the group, on the hardest holes (● below). " : "Everyone plays level. ") : ""}${n === 9 ? "9 holes: half the course handicap. " : ""}Need to adjust a handicap for today? Edit any Course hcp box above before confirming.`}</p>
+      <p class="hint">${d.solo && d.players.length === 1 ? "Solo round: your gross score goes on your tab and moves your handicap." : d.solo ? `Individual round: only ${esc(pname(d.players[0]))}'s score goes on a tab and moves a handicap. Guests stay on the scorecard. ${isGross ? "" : "Strokes work like any game."}` : isGross ? "Gross stroke play: playing straight up, no handicap strokes." : `${G.length > 1 ? (rows.some(x => x.got) ? `Strokes come off the lowest handicap in the group, on the hardest holes (● below).${gm === "match" && G.length > 2 ? " Each pair's own match and bets play off the full difference between the two." : ""} ` : "Everyone plays level. ") : ""}${n === 9 ? "9 holes: half the course handicap. " : ""}Need to adjust a handicap for today? Edit any Course hcp box above before confirming.`}</p>
       ${flatPars && !editMode ? `<div class="warnt small">No hole pars saved for this course, so every hole shows par 4. Fix them below.</div>` : ""}
       ${noSis && !editMode && !isGross ? `<div class="warnt small">No hole handicaps saved, so strokes use the standard order. Add them below if the card has them.</div>` : ""}
       ${editMode ? "" : `<div class="warnt small" data-unmapped>${unmappedNote(yd.pend = { course_name: d.course_name, course_id: d.course_id || null, pars, sis })}</div>`}
@@ -2626,7 +2652,7 @@ function finishForm(id) {
         }
         const gNames = Object.fromEntries(card.players.filter(isGuest).map(s => [s, { name: pname(s) }]));
         if (matchId && famDone.length >= 2) await save("matches", { status: "final", course_name: c.course_name, tee_name: c.tee_name, rating: c.rating, slope: c.slope, par: c.par, course_id,
-          bets: bet ? { ...card.bets, result: { pays: bet.pays, net: bet.net, ...(Object.keys(gNames).length ? { guests: gNames } : {}) } } : null }, matchId);
+          bets: bet ? { ...card.bets, result: { pays: bet.pays, net: bet.net, ...(bet.owed ? { owed: bet.owed } : {}), ...(Object.keys(gNames).length ? { guests: gNames } : {}) } } : null }, matchId);
         await save("cards", { status: "done" }, id);
         closeModal(); await loadData(); location.hash = cardSolo(card) || "h2h"; toast("Round posted.");
       } catch (err) { btn.disabled = false; toast("Couldn't post: " + errMsg(err)); }

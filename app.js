@@ -185,6 +185,16 @@ function evalMatch(m) {
       return matchPlay(a, b, A.holes, B.holes, roundCh(A.idx, A.r, n), roundCh(B.idx, B.r, n), pars, c.sis, gp[a], gp[b]);
     });
     const wins = Object.fromEntries(rows.map(x => [x.player, pairs.filter(p => p.winner === x.player).length]));
+    // Two players: whoever won the match. Three or more: most holes won (ties for the best net on a hole count
+    // for everyone tied, unless the whole group tied). Head to head still reads each pair's own match.
+    if (rows.length > 2) {
+      const P = rows.map(x => x.player), hw = holesWon(P, holeWinSets(P, Object.fromEntries(rows.map(x => [x.player, x.holes])), gp));
+      rows.forEach(x => x.holesWon = hw[x.player]);
+      const top = Math.max(...Object.values(hw));
+      const winners = rows.filter(x => hw[x.player] === top).map(x => x.player);
+      rows.sort((a, b) => hw[b.player] - hw[a.player] || (b.points ?? 0) - (a.points ?? 0));
+      return { rows, winners, outright: winners.length === 1 ? winners[0] : null, pairs, wins, hw };
+    }
     const top = Math.max(...Object.values(wins));
     const winners = top ? rows.filter(x => wins[x.player] === top).map(x => x.player) : rows.map(x => x.player);
     const outright = rows.find(x => wins[x.player] === rows.length - 1)?.player || null;
@@ -561,7 +571,7 @@ function viewH2H() {
     ${holder ? `<div class="cn">${dot(ch.holder)} ${esc(holder.name)}</div>
       <div class="cs">Holding since ${fmtDate(ch.since)} · ${daysBetween(ch.since, today())} days · ${ch.defenses} defense${ch.defenses === 1 ? "" : "s"}</div>`
       : `<div class="cn">Vacant</div><div class="cs">The first title match crowns the champ.</div>`}
-    <details><summary>How the belt works</summary><p>Every title match counts, but only when all three of you play it. Two of you, a solo round or guests never move the belt. The first outright winner takes the belt. After that, the champ keeps it unless someone finishes outright ahead of everyone (net, unless the match is set to gross) in a title match the champ plays. Ties go to the champ.</p></details>
+    <details><summary>How the belt works</summary><p>Every title match counts, but only when all three of you play it. Two of you, a solo round or guests never move the belt. The first outright winner takes the belt. After that, the champ keeps it unless someone finishes outright ahead of everyone (net, unless the match is set to gross) in a title match the champ plays. In match play that means most holes won. Ties go to the champ.</p></details>
     ${ch.reigns.length ? `<div class="reigns">${[...ch.reigns].reverse().map(r => `<div>${dot(r.player)}<b>${esc(pname(r.player))}</b> ${fmtShort(r.from)} – ${r.to ? fmtShort(r.to) : "now"} · ${r.defenses} def.</div>`).join("")}</div>` : ""}
   </section>`;
 
@@ -611,9 +621,9 @@ function viewH2H() {
     if (!ev) return "";
     return `<div class="match">
       <div class="mh"><b>${fmtDate(m.scheduled_for)}</b> · ${esc(m.course_name)}${isTitle(m) ? `<span class="tag gold">🏆</span>` : ""}<span class="tag">${SCORING_LABEL[m.scoring] || m.scoring}</span></div>
-      ${(() => { const showNet = m.scoring !== "gross" && !ev.pairs, showPts = ev.rows.some(r => r.points != null);
-        return `<table class="t res"><thead><tr><th></th><th class="n">Gross</th>${showNet ? `<th class="n">Hcp</th><th class="n">Net</th>` : ""}${showPts ? `<th class="n">Pts</th>` : ""}</tr></thead><tbody>
-      ${ev.rows.map(r => `<tr class="${ev.winners.includes(r.player) ? "win" : ""}"><td>${dot(r.player)}${esc(pname(r.player))}${ev.winners.includes(r.player) ? (ev.outright ? " 🏅" : " (tie)") : ""}</td><td class="n">${r.gross}</td>${showNet ? `<td class="n">${r.noHcp ? "–" : r.ch}</td><td class="n"><b>${r.net}</b></td>` : ""}${showPts ? `<td class="n">${r.points ?? "–"}</td>` : ""}</tr>`).join("")}
+      ${(() => { const showNet = m.scoring !== "gross" && !ev.pairs, showPts = ev.rows.some(r => r.points != null), showHw = !!ev.hw;
+        return `<table class="t res"><thead><tr><th></th><th class="n">Gross</th>${showNet ? `<th class="n">Hcp</th><th class="n">Net</th>` : ""}${showHw ? `<th class="n">Holes</th>` : ""}${showPts ? `<th class="n">Pts</th>` : ""}</tr></thead><tbody>
+      ${ev.rows.map(r => `<tr class="${ev.winners.includes(r.player) ? "win" : ""}"><td>${dot(r.player)}${esc(pname(r.player))}${ev.winners.includes(r.player) ? (ev.outright ? " 🏅" : " (tie)") : ""}</td><td class="n">${r.gross}</td>${showNet ? `<td class="n">${r.noHcp ? "–" : r.ch}</td><td class="n"><b>${r.net}</b></td>` : ""}${showHw ? `<td class="n"><b>${r.holesWon}</b></td>` : ""}${showPts ? `<td class="n">${r.points ?? "–"}</td>` : ""}</tr>`).join("")}
       </tbody></table>${ev.pairs ? `<div class="mpl">${ev.pairs.map(pr => `<div class="mpr"><span>${esc(pname(pr.a))} v ${esc(pname(pr.b))}</span><b>${esc(pr.text)}</b></div>`).join("")}</div>` : ""}`; })()}
       ${m.bets?.result ? `<div class="cbets"><span>Money</span><b>${m.bets.result.pays.length ? paysText(m.bets.result.pays, true) : "Nobody paid"}</b></div>${m.bets.note ? `<div class="note">${esc(m.bets.note)}</div>` : ""}` : ""}
       <div class="ed acts"><button class="link" data-act="edit-match" data-id="${m.id}">Edit</button><button class="link" data-act="results" data-id="${m.id}">Edit scores</button>${m.players.length > 1 ? `<button class="link" data-act="money" data-id="${m.id}">Money</button>` : ""}</div>
@@ -1390,12 +1400,28 @@ function holeWinners(card, pops) {
     return w.length === 1 ? w[0][0] : null;
   });
 }
-const cardPairs = card => { const pp = matchPops(card);
-  return pairsOf(card.players).map(([a, b]) => matchPlay(a, b, holeVals(card, a), holeVals(card, b), cardCh(card, a), cardCh(card, b), card.pars, card.sis, pp[a], pp[b])); };
+// Holes won with 3 or more players: everyone tied for the best net score on a hole wins it,
+// as long as they beat at least one other player. A hole is only halved when everyone ties.
+// Per hole: undefined until everyone has a score, [] when halved, else the winners.
+function holeWinSets(players, vals, pops) {
+  const n = vals[players[0]]?.length || 0;
+  return [...Array(n).keys()].map(i => {
+    if (players.length < 2 || players.some(p => vals[p][i] == null)) return undefined;
+    const nets = players.map(p => [p, vals[p][i] - (pops?.[p]?.[i] || 0)]);
+    const best = Math.min(...nets.map(x => x[1])), w = nets.filter(x => x[1] === best).map(x => x[0]);
+    return w.length === players.length ? [] : w;
+  });
+}
+const holesWon = (players, sets) => Object.fromEntries(players.map(p => [p, sets.filter(w => w && w.includes(p)).length]));
+const cardHoleWins = (card, pops, players = card.players) => holeWinSets(players, Object.fromEntries(players.map(s => [s, holeVals(card, s)])), pops);
+// Each pair's own match. In match play the pair plays off the full handicap difference
+// between the two (same as the money); other games use the group strokes.
+const cardPairs = card => { const pp = matchPops(card), own = cardGame(card) === "match";
+  return pairsOf(card.players).map(([a, b]) => matchPlay(a, b, holeVals(card, a), holeVals(card, b), cardCh(card, a), cardCh(card, b), card.pars, card.sis, own ? null : pp[a], own ? null : pp[b])); };
 // ---------- bets: front 9, back 9, game, presses ----------
 // Each pair plays its own bets (with 3 players that's three side games).
-// A leg is scored the same way as the round: match play holes won with group
-// strokes, or net/gross strokes for stroke play. Ties push. A press is a new bet
+// A leg is scored the same way as the round: match play holes won with pair
+// strokes (full difference), or net/gross strokes for stroke play. Ties push. A press is a new bet
 // from a hole to the end of that nine (or the game).
 const BET_DEFAULT = CFG.bets || { front: 5, back: 5, game: 10 };
 // The money can be scored its own way (bets.scoring); left blank it follows the round's game.
@@ -1404,8 +1430,28 @@ const moneyPops = card => matchPops(card, moneyGame(card));
 const money = n => (n < 0 ? "-" : "") + "$" + (Math.abs(n) % 1 ? Math.abs(n).toFixed(2) : Math.abs(n));
 const SEG_NAME = { front: "Front 9", back: "Back 9", game: "Game" };
 const segRange = (seg, n) => seg === "front" ? [0, 9] : seg === "back" ? [9, 18] : [0, n];
+// Pair strokes for a match-play bet: each pair plays its own match, so the higher
+// handicap gets the full difference between the two, on the hardest holes.
+function pairPops(card, a, b) {
+  const n = card.pars.length, si = strokeIndex(card.pars, card.sis), d = (cardCh(card, a) ?? 0) - (cardCh(card, b) ?? 0);
+  return { [a]: card.pars.map((_, i) => d > 0 ? strokesOn(d, si[i], n) : 0), [b]: card.pars.map((_, i) => d < 0 ? strokesOn(-d, si[i], n) : 0) };
+}
+// Settle up in the fewest payments: add up everyone's pair results, then the biggest
+// loser pays the biggest winner until everyone is square.
+function fewestPays(net) {
+  const c = Object.entries(net).map(([s, v]) => [s, Math.round(v * 100)]);
+  const up = c.filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]), dn = c.filter(x => x[1] < 0).map(([s, v]) => [s, -v]).sort((x, y) => y[1] - x[1]);
+  const pays = []; let i = 0, j = 0;
+  while (i < dn.length && j < up.length) {
+    const amt = Math.min(dn[i][1], up[j][1]);
+    pays.push({ from: dn[i][0], to: up[j][0], amt: amt / 100 }); dn[i][1] -= amt; up[j][1] -= amt;
+    if (!dn[i][1]) i++; if (!up[j][1]) j++;
+  }
+  return pays;
+}
 function betLeg(card, pops, a, b, from, to) {
   const va = holeVals(card, a), vb = holeVals(card, b), gm = moneyGame(card);
+  if (gm === "match") pops = pairPops(card, a, b);
   const gross = gm === "stroke" || gm === "gross", mp = gm === "match", sk = gm === "skins", sf = gm === "stableford";
   let d = 0, thru = 0, pot = 1;
   for (let i = from; i < to; i++) {
@@ -1447,13 +1493,14 @@ function settleBets(card) {
     legs.forEach(l => { if (l.winner) bal += l.winner === a ? l.amt : -l.amt; });
     return { a, b: c, legs, bal };
   });
-  const net = Object.fromEntries(bettors(card).map(s => [s, 0])), pays = [];
+  // owed: what each pair owes the other. pays: the same money settled in the fewest payments.
+  const net = Object.fromEntries(bettors(card).map(s => [s, 0])), owed = [];
   pairs.forEach(p => {
     if (!p.bal) return;
     const to = p.bal > 0 ? p.a : p.b, from = to === p.a ? p.b : p.a, amt = Math.abs(p.bal);
-    net[to] += amt; net[from] -= amt; pays.push({ from, to, amt });
+    net[to] += amt; net[from] -= amt; owed.push({ from, to, amt });
   });
-  return { pairs, net, pays, done: pairs.every(p => p.legs.every(l => l.done)) };
+  return { pairs, net, owed, pays: fewestPays(net), done: pairs.every(p => p.legs.every(l => l.done)) };
 }
 // ---------- pot: everyone in the money buys in once; the best result in the round's game takes it ----------
 // Scored by the money's own scoring (moneyGame). Stroke play: lowest gross. Net: lowest net. Stableford: most points. Skins: most skins.
@@ -1523,7 +1570,7 @@ function betsBox(card) {
 }
 // Stake inputs used on Start match, Start a scorecard, and Change bets.
 // Two games: Nassau (each pair plays front, back and game, with presses) or a Pot (one buy-in each).
-const BET_NOTE = { nassau: "Each pair plays its own bets. Ties push. Press anytime from the Live tab.",
+const BET_NOTE = { nassau: "Each pair plays its own bets (in match play off the full handicap difference between the two). Ties push. Settles up in the fewest payments. Press anytime from the Live tab.",
   pot: "Everyone in the money buys in once. Best score takes the pot, ties split. Most you can lose is the buy-in." };
 function betFields(b, holes) {
   const on = b !== null && b !== undefined ? !!b : true; b = b || BET_DEFAULT;
@@ -1638,12 +1685,13 @@ async function unpress(id, pi) {
   const presses = (card.bets.presses || []).filter((_, i) => i !== pi);
   try { await saveBets(card, { ...card.bets, presses }); } catch (err) { toast("Couldn't save: " + errMsg(err)); }
 }
-// All-time money from finished matches (matches.bets.result.pays).
+// All-time money from finished matches (matches.bets.result). Uses what each pair owed
+// (result.owed) when it's there, so head to head money stays pair by pair after a settle-up.
 function moneyLedger() {
   const net = Object.fromEntries(PLAYERS.map(p => [p.slug, 0])), pair = {};
   let games = 0;
   for (const m of state.matches) {
-    const pays = m.status === "final" && m.bets?.result?.pays;
+    const pays = m.status === "final" && (m.bets?.result?.owed || m.bets?.result?.pays);
     if (!pays) continue;
     games++;
     for (const x of pays) {
@@ -1660,7 +1708,7 @@ const moneySigned = v => v > 0 ? "+" + money(v) : money(v);
 // Who paid whom after a round, typed in (rounds without a live card, or fixes).
 function moneyForm(mt) {
   if (!editing()) return phraseForm(() => moneyForm(mt));
-  const old = mt.bets?.result?.pays || [];
+  const old = mt.bets?.result?.owed || mt.bets?.result?.pays || [];
   const pairs = pairsOf(mt.players);
   openModal(`<h2>Money</h2><p class="hint">${fmtDate(mt.scheduled_for)}${mt.course_name ? " · " + esc(mt.course_name) : ""}</p>
     <form id="mf">
@@ -1736,7 +1784,7 @@ function confirmCard(m, step1, d, go) {
       <table class="t cplayers"><thead><tr><th></th><th class="n">Index</th><th class="n">Course hcp</th>${G.length > 1 && !isGross ? `<th class="n">Strokes</th>` : ""}</tr></thead><tbody>
         ${rows.map(x => `<tr><td>${dot(x.s)}${esc(pname(x.s))}</td><td class="n">${fmtIdx(x.h.index)}</td><td class="n">${isGross ? `<span class="muted">–</span>` : `<input type="number" class="ch-in" data-ch="${x.s}" inputmode="numeric" min="-10" max="54" value="${x.ch ?? ""}" aria-label="${esc(pname(x.s))} course handicap">`}</td>${G.length > 1 && !isGross ? `<td class="n"><b>${x.got || "–"}</b></td>` : ""}</tr>`).join("")}
       </tbody></table>
-      <p class="hint">${d.solo && d.players.length === 1 ? "Solo round: your gross score goes on your tab and moves your handicap." : d.solo ? `Individual round: only ${esc(pname(d.players[0]))}'s score goes on a tab and moves a handicap. Guests stay on the scorecard. ${isGross ? "" : "Strokes work like any game."}` : isGross ? "Gross stroke play: playing straight up, no handicap strokes." : `${G.length > 1 ? (rows.some(x => x.got) ? "Strokes come off the lowest handicap in the group, on the hardest holes (● below). " : "Everyone plays level. ") : ""}${n === 9 ? "9 holes: half the course handicap. " : ""}Need to adjust a handicap for today? Edit any Course hcp box above before confirming.`}</p>
+      <p class="hint">${d.solo && d.players.length === 1 ? "Solo round: your gross score goes on your tab and moves your handicap." : d.solo ? `Individual round: only ${esc(pname(d.players[0]))}'s score goes on a tab and moves a handicap. Guests stay on the scorecard. ${isGross ? "" : "Strokes work like any game."}` : isGross ? "Gross stroke play: playing straight up, no handicap strokes." : `${G.length > 1 ? (rows.some(x => x.got) ? `Strokes come off the lowest handicap in the group, on the hardest holes (● below).${gm === "match" && G.length > 2 ? " Each pair's own match and bets play off the full difference between the two." : ""} ` : "Everyone plays level. ") : ""}${n === 9 ? "9 holes: half the course handicap. " : ""}Need to adjust a handicap for today? Edit any Course hcp box above before confirming.`}</p>
       ${flatPars && !editMode ? `<div class="warnt small">No hole pars saved for this course, so every hole shows par 4. Fix them below.</div>` : ""}
       ${noSis && !editMode && !isGross ? `<div class="warnt small">No hole handicaps saved, so strokes use the standard order. Add them below if the card has them.</div>` : ""}
       ${editMode ? "" : `<div class="warnt small" data-unmapped>${unmappedNote(yd.pend = { course_name: d.course_name, course_id: d.course_id || null, pars, sis })}</div>`}
@@ -1911,6 +1959,8 @@ function cardStory(card) {
 
   // Headline
   const gm = cardGame(card), pops = matchPops(card);
+  // Match play with 3 or more: holes won is the score (see holeWinSets).
+  const hw = gm === "match" && P.length > 2 ? holesWon(P, cardHoleWins(card, pops)) : null;
   let head;
   const ptsLead = [...P].sort((a, b) => pts[b].pts - pts[a].pts);
   if (!thruAll) {
@@ -1956,9 +2006,12 @@ function cardStory(card) {
       return lead ? `${pname(lead)} ${Math.abs(pr.up)} up on ${pname(other)}` : `${pname(pr.a)} and ${pname(pr.b)} all square`;
     };
     const going = live.filter(pr => !pr.done).map(one).join(" · "), over = live.filter(pr => pr.done).map(one).join(" · ");
-    head = [going && `${going} thru ${thruAll}`, over].filter(Boolean).join(" · ") + ".";
+    let most = "";
+    if (hw) { const top = Math.max(...P.map(s => hw[s])), lead = P.filter(s => hw[s] === top), h = `${top} hole${top === 1 ? "" : "s"}`;
+      if (top) most = lead.length === 1 ? `${pname(lead[0])} has won the most holes (${h}). ` : `${lead.map(pname).join(" and ")} have won the most holes (${h} each). `; }
+    head = most + [going && `${going} thru ${thruAll}`, over].filter(Boolean).join(" · ") + ".";
   } else head = `${pts[P[0]].pts} points thru ${thruAll}.`;
-  return { head, moments, pairs, pts, thruAll };
+  return { head, moments, pairs, pts, thruAll, hw };
 }
 
 function viewCard(id) {
@@ -1972,11 +2025,15 @@ function viewCard(id) {
   const pops = matchPops(card);
   const wins = holeWinners(card, pops);
   const gm = cardGame(card), sk = gm === "skins" ? cardSkins(card, pops) : null;
+  // Who won each hole for the popline and the scorecard: skins needs it outright; every other game
+  // gives the hole to everyone tied for the best who beat at least one other player.
+  const wset = sk ? wins.map(w => w === undefined ? undefined : w ? [w] : []) : cardHoleWins(card, pops);
+  const hw = st.hw;
   const two = gm === "match" && st.pairs.length === 1 ? st.pairs[0] : null;
   const chip = s => { if (!two || !two.thru) return ""; const me = (s === two.a ? 1 : -1) * two.up;
     return me > 0 ? `<span class="mchip up">${me} UP</span>` : me === 0 ? `<span class="mchip as">AS</span>` : ""; };
-  const board = card.players.map(s => ({ s, t: cardTotals(card, s), p: st.pts[s], ch: cardCh(card, s), sk: sk ? sk.skins[s] ?? 0 : 0 }))
-    .sort((a, b) => (b.t.thru ? 1 : 0) - (a.t.thru ? 1 : 0) || (sk ? b.sk - a.sk : b.p.pts - a.p.pts) || a.t.toPar - b.t.toPar);
+  const board = card.players.map(s => ({ s, t: cardTotals(card, s), p: st.pts[s], ch: cardCh(card, s), sk: sk ? sk.skins[s] ?? 0 : 0, hw: hw ? hw[s] : 0 }))
+    .sort((a, b) => (b.t.thru ? 1 : 0) - (a.t.thru ? 1 : 0) || (hw ? b.hw - a.hw : 0) || (sk ? b.sk - a.sk : b.p.pts - a.p.pts) || a.t.toPar - b.t.toPar);
   const others = state.cards.filter(c => c.id !== id);
 
   // Pieces of the top box, shared by the follow-along layout and the scoring layout.
@@ -1987,7 +2044,7 @@ function viewCard(id) {
   const lboard = `<div class="lboard">${board.map(x => `<div class="lrow">
       <span class="lname">${dot(x.s)}${esc(pname(x.s))}${chip(x.s)}</span>
       <span class="lscore">${x.t.thru ? `<b>${fmtToPar(x.t.toPar)}</b><small>${x.t.gross}</small>` : `<span class="muted">–</span>`}</span>
-      <span class="lpts">${x.t.thru ? (sk ? `<b>${x.sk}</b><small>skin${x.sk === 1 ? "" : "s"}</small>` : `<b>${x.p.pts}</b><small>pts</small>`) : ""}</span></div>`).join("")}</div>`;
+      <span class="lpts">${x.t.thru ? (sk ? `<b>${x.sk}</b><small>skin${x.sk === 1 ? "" : "s"}</small>` : hw ? `<b>${x.hw}</b><small>won</small>` : `<b>${x.p.pts}</b><small>pts</small>`) : ""}</span></div>`).join("")}</div>`;
   // One short row per pairing: names left, standing right ("–" until the pair has played a hole).
   const mlines = st.pairs.length > 1 ? `<div class="mlines">${st.pairs.map(pr => `<div class="mp"><span class="mpn">${esc(pname(pr.a))} v ${esc(pname(pr.b))}</span>${pr.thru ? `<b>${esc(pr.text.replace(/ thru \d+$/, ""))}</b>` : `<span class="muted">–</span>`}</div>`).join("")}</div>` : "";
   const hcpline = `<div class="hcpline">${card.players.filter(p => pops[p].some(x => x > 0)).map(p => `${esc(pname(p))} strokes on ${pops[p].map((x, i) => x > 0 ? i + 1 + (x > 1 ? "×" + x : "") : null).filter(Boolean).join(", ")}`).join(" · ") || (card.players.length > 1 ? "Playing level, no strokes" : "")}${board.some(x => x.ch != null) ? ` · course hcp ${board.map(x => `${esc(pname(x.s))} ${x.ch ?? "–"}`).join(", ")}` : ""}</div>`;
@@ -2008,10 +2065,10 @@ function viewCard(id) {
     const me = (s === pr.a ? 1 : -1) * pr.up;
     return me > 0 ? `<td class="mx-up"${tip}>${me} up</td>` : me < 0 ? `<td class="mx-dn"${tip}>${-me} dn</td>` : `<td${tip}>AS</td>`;
   };
-  const stable = `<table class="stbl"><thead><tr><th></th><th>Score</th><th>${sk ? "Skins" : "Pts"}</th>${multi ? card.players.map(o => `<th>${dot(o)}${short(o)}</th>`).join("") : ""}</tr></thead>
+  const stable = `<table class="stbl"><thead><tr><th></th><th>Score</th><th>${sk ? "Skins" : hw ? "Won" : "Pts"}</th>${multi ? card.players.map(o => `<th>${dot(o)}${short(o)}</th>`).join("") : ""}</tr></thead>
     <tbody>${board.map(x => `<tr><td class="stn">${dot(x.s)}<span>${esc(pname(x.s))}</span>${chip(x.s)}</td>
       <td class="sts">${x.t.thru ? `<b>${fmtToPar(x.t.toPar)}</b><small>${x.t.gross}</small>` : `<span class="muted">–</span>`}</td>
-      <td class="stp">${x.t.thru ? `<b>${sk ? x.sk : x.p.pts}</b>` : `<span class="muted">–</span>`}</td>
+      <td class="stp">${x.t.thru ? `<b>${sk ? x.sk : hw ? x.hw : x.p.pts}</b>` : `<span class="muted">–</span>`}</td>
       ${multi ? card.players.map(o => vs(x.s, o)).join("") : ""}</tr>`).join("")}</tbody></table>`;
   const ld = longestDrive(card);
   const ldLine = ld ? `<div class="ldrive">Longest drive: ${esc(pname(ld.s))} ${ld.yds} yds (hole ${ld.hole})</div>` : "";
@@ -2034,7 +2091,7 @@ function viewCard(id) {
         <button class="nav" data-act="hole" data-v="${hole - 1}" ${hole === 0 ? "disabled" : ""} aria-label="Previous hole">‹</button>
         <div class="hnum"><div class="hn">Hole ${hole + 1}</div><button class="parbtn" data-act="cardsc" data-id="${id}">Par ${card.pars[hole]} · Hcp ${si[hole]}<span data-ryds="${id}:${hole}">${ydRoughText(card, hole)}</span></button>
           <button class="yds" data-act="yds" data-yds="${id}:${hole}">${ydText(card, hole)}</button>
-          <div class="popline">${wins[hole] !== undefined ? (wins[hole] ? `<span class="hwin">${esc(pname(wins[hole]))} wins the hole</span>` : `<span class="hhalf">Hole halved</span>`) : ""}${(() => { if (wins[hole] !== undefined) return ""; const g = card.players.filter(p => pops[p][hole] > 0); return card.players.length < 2 ? "" : g.length ? `${g.map(p => esc(pname(p))).join(" & ")} ${g.length > 1 ? "stroke" : "strokes"} here` : "No strokes here"; })()}</div></div>
+          <div class="popline">${wset[hole] !== undefined ? (wset[hole].length ? `<span class="hwin">${wset[hole].map(p => esc(pname(p))).join(", ").replace(/, ([^,]*)$/, " & $1")} ${wset[hole].length > 1 ? "win" : "wins"} the hole</span>` : `<span class="hhalf">Hole halved</span>`) : ""}${(() => { if (wset[hole] !== undefined) return ""; const g = card.players.filter(p => pops[p][hole] > 0); return card.players.length < 2 ? "" : g.length ? `${g.map(p => esc(pname(p))).join(" & ")} ${g.length > 1 ? "stroke" : "strokes"} here` : "No strokes here"; })()}</div></div>
         <button class="nav" data-act="hole" data-v="${hole + 1}" ${hole === n - 1 ? "disabled" : ""} aria-label="Next hole">›</button>
       </div>
       <div class="satwrap" data-sat="${id}:${hole}" hidden>
@@ -2071,7 +2128,7 @@ function viewCard(id) {
       <tr class="hcp"><td>Hcp</td>${idx.map(i => `<td>${si[i]}</td>`).join("")}<td></td></tr></thead>
       <tbody>${card.players.map(s => { const v = holeVals(card, s); const got = idx.filter(i => v[i] != null);
         const ch = cardCh(card, s), net = ch == null ? null : sum(got.map(i => v[i] - strokesOn(ch, si[i], n)));
-        return `<tr><td>${dot(s)}${esc(pname(s).slice(0, 5))}${ch != null ? `<small class="sch">${ch}</small>` : ""}</td>${idx.map(i => `<td class="${pops[s][i] > 0 ? "pop" : ""} ${wins[i] === s ? "won" : ""}"><span class="${v[i] == null ? "" : scoreCls(v[i], card.pars[i])}">${v[i] ?? ""}</span></td>`).join("")}<td><b>${got.length ? sum(got.map(i => v[i])) : ""}</b>${got.length && net != null ? `<small class="snet">net ${net}</small>` : ""}</td></tr>`; }).join("")}${two ? (() => { let up = 0; const run = card.pars.map((_, i) => { if (wins[i] === undefined) return null; up += wins[i] === two.a ? 1 : wins[i] === two.b ? -1 : 0; return up; });
+        return `<tr><td>${dot(s)}${esc(pname(s).slice(0, 5))}${ch != null ? `<small class="sch">${ch}</small>` : ""}</td>${idx.map(i => `<td class="${pops[s][i] > 0 ? "pop" : ""} ${wset[i]?.includes(s) ? "won" : ""}"><span class="${v[i] == null ? "" : scoreCls(v[i], card.pars[i])}">${v[i] ?? ""}</span></td>`).join("")}<td><b>${got.length ? sum(got.map(i => v[i])) : ""}</b>${got.length && net != null ? `<small class="snet">net ${net}</small>` : ""}</td></tr>`; }).join("")}${two ? (() => { let up = 0; const run = card.pars.map((_, i) => { if (wins[i] === undefined) return null; up += wins[i] === two.a ? 1 : wins[i] === two.b ? -1 : 0; return up; });
         return `<tr class="mrow"><td>Match</td>${idx.map(i => run[i] == null ? "<td></td>" : `<td><span class="ms" style="color:${run[i] ? pcolor(run[i] > 0 ? two.a : two.b) : "var(--muted)"}">${run[i] ? Math.abs(run[i]) : "AS"}</span></td>`).join("")}<td></td></tr>`; })() : ""}</tbody></table>`;
   };
   const hl = st.moments.filter(m => m.i < n || m.kind === "great");
@@ -2595,7 +2652,7 @@ function finishForm(id) {
         }
         const gNames = Object.fromEntries(card.players.filter(isGuest).map(s => [s, { name: pname(s) }]));
         if (matchId && famDone.length >= 2) await save("matches", { status: "final", course_name: c.course_name, tee_name: c.tee_name, rating: c.rating, slope: c.slope, par: c.par, course_id,
-          bets: bet ? { ...card.bets, result: { pays: bet.pays, net: bet.net, ...(Object.keys(gNames).length ? { guests: gNames } : {}) } } : null }, matchId);
+          bets: bet ? { ...card.bets, result: { pays: bet.pays, net: bet.net, ...(bet.owed ? { owed: bet.owed } : {}), ...(Object.keys(gNames).length ? { guests: gNames } : {}) } } : null }, matchId);
         await save("cards", { status: "done" }, id);
         closeModal(); await loadData(); location.hash = cardSolo(card) || "h2h"; toast("Round posted.");
       } catch (err) { btn.disabled = false; toast("Couldn't post: " + errMsg(err)); }

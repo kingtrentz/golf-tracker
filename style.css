@@ -882,3 +882,21 @@ button.mapme { display: flex; flex-direction: column; align-items: flex-start; g
 .ldrive { margin: 4px 0 2px; text-align: center; font-size: 12.5px; color: var(--muted); }
 /* An odd last stat tile (like Longest drive) takes the full row on a phone. */
 @media (max-width: 639px) { .tiles:not(.three) > .tile:last-child:nth-child(odd) { grid-column: 1 / -1; } }
+
+/* Putts, GIR, FIR (Dec 5): three small chips under each family player's name on the hole, and a small
+   reminder line for the last hole you were on. Chips start blank (dashed); nothing is filled for you. */
+.pst { display: flex; gap: 4px; margin-top: 3px; flex-wrap: wrap; }
+.pst .stc { padding: 2px 6px; font-size: 11px; font-weight: 600; line-height: 1.35; border-radius: 999px; min-height: 0; white-space: nowrap; touch-action: manipulation; }
+.pst .stc.e { border-style: dashed; color: var(--muted); background: transparent; }
+.pst .stc.y0 { color: var(--text); }
+.pst .stc.y { color: var(--good-text); border-color: color-mix(in srgb, var(--good-text) 55%, var(--line)); }
+.pst .stc.n { color: var(--warn-text); border-color: color-mix(in srgb, var(--warn-text) 45%, var(--line)); }
+.statnag { display: block; width: 100%; margin: 4px 0 2px; padding: 4px 10px; font-size: 12px; font-weight: 600; text-align: center; color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 8%, transparent); border: 1px dashed color-mix(in srgb, var(--gold) 60%, var(--line)); border-radius: 999px; touch-action: manipulation; }
+table.sc tr.strow td { font-size: 10.5px; color: var(--muted); padding-top: 0; padding-bottom: 1px; border-bottom: 0; }
+table.sc tr.strow td span:not(.dot) { min-width: 0; line-height: 14px; }
+table.sc tr.strow + tr:not(.strow) td { border-top: 1px solid var(--line); }
+table.sc tr.strow td:first-child { text-align: right; padding-right: 4px; font-weight: 600; }
+table.sc tr.strow .sthit { color: var(--good-text); }
+table.sc tr.strow .stmiss { color: var(--warn-text); }
+table.sc tr:has(+ tr.strow) td { border-bottom: 0; }

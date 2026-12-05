@@ -65,6 +65,9 @@ alter table courses add column if not exists lat double precision;
 alter table courses add column if not exists lng double precision;
 alter table rounds  add column if not exists hole_scores int[];
 alter table rounds  add column if not exists drives int[];  -- yards per hole from "Mark drive" (see supabase/migrations/2026-11-26_drives.sql)
+alter table rounds  add column if not exists putts int[];    -- putts per hole (see supabase/migrations/2026-12-05_hole_stats.sql)
+alter table rounds  add column if not exists gir boolean[];  -- green in regulation per hole
+alter table rounds  add column if not exists fir boolean[];  -- fairway in regulation per hole (par 4s and 5s)
 
 create table if not exists cards (
   id uuid primary key default gen_random_uuid(),

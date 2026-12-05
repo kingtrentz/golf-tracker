@@ -2230,7 +2230,7 @@ function cardAction(act, b) {
   if (act === "stat") {
     const hole = Number(localStorage.getItem("golf_hole_" + id) ?? firstOpenHole(card));
     localStorage.setItem("golf_hole_" + id, hole);
-    tapStat(card, b.dataset.s, b.dataset.k, hole);
+    tapStat(card, b.dataset.s, b.dataset.k, hole, Number(b.dataset.d || 0));
     // A stat tap while "Hole N next…" is counting down restarts the wait, like a score tap does.
     const key = id + ":" + hole;
     if (cardAction._advFor === key) {
@@ -3634,10 +3634,9 @@ function delDrive(card, s, hole) {
 // ---------- Putts, GIR, FIR: three small chips per family player on each hole ----------
 // Live: card.scores.__stats = { slug: { p: [putts], g: [GIR], f: [FIR] } } (one entry per hole, null = not entered),
 // saved through gt_card_score like __drives. Posted: rounds.putts / rounds.gir / rounds.fir (supabase/migrations/2026-12-05_hole_stats.sql).
-// Nothing is filled for you: every chip starts blank. Putts tap through 1, 2, 3, 4, 0, blank; GIR and FIR tap through
+// Nothing is filled for you: every chip starts blank. Putts have − and + (+ from blank is 1; − on 0 clears it); GIR and FIR tap through
 // hit (✓), missed (✗), blank. FIR only on par 4s and 5s. Guests get no chips.
 const cardStats = card => card?.scores?.__stats || {};
-const PUTT_CYCLE = { "": 1, 1: 2, 2: 3, 3: 4, 4: 0, 0: null };
 const statOn = (card, s) => !isGuest(s);
 function statOf(card, s, hole) {
   const x = cardStats(card)[s] || {};
@@ -3647,14 +3646,17 @@ function statChips(card, s, hole) {
   if (!statOn(card, s)) return "";
   const id = card.id, v = statOf(card, s, hole);
   const yn = (k, lbl, x) => `<button type="button" class="stc ${x == null ? "e" : x ? "y" : "n"}" data-act="stat" data-id="${id}" data-s="${s}" data-k="${k}" aria-label="${esc(pname(s))} ${lbl}">${lbl}${x == null ? "" : x ? " ✓" : " ✗"}</button>`;
-  return `<div class="pst"><button type="button" class="stc ${v.p == null ? "e" : "y0"}" data-act="stat" data-id="${id}" data-s="${s}" data-k="p" aria-label="${esc(pname(s))} putts">${v.p == null ? "putts" : `${v.p} putt${v.p === 1 ? "" : "s"}`}</button>${yn("g", "GIR", v.g)}${card.pars[hole] >= 4 ? yn("f", "FIR", v.f) : ""}</div>`;
+  const pb = (d, t, lbl) => `<button type="button" class="pstep" data-act="stat" data-id="${id}" data-s="${s}" data-k="p" data-d="${d}" aria-label="${esc(pname(s))} ${lbl}">${t}</button>`;
+  return `<div class="pst"><span class="stc pput ${v.p == null ? "e" : "y0"}">${pb(-1, "−", "one less putt")}<span class="pv">${v.p == null ? "putts" : `${v.p} putt${v.p === 1 ? "" : "s"}`}</span>${pb(1, "+", "one more putt")}</span>${yn("g", "GIR", v.g)}${card.pars[hole] >= 4 ? yn("f", "FIR", v.f) : ""}</div>`;
 }
-function tapStat(card, s, k, hole) {
+function tapStat(card, s, k, hole, d = 0) {
+  if (k === "p" && d < 0 && statOf(card, s, hole).p == null) return; // − on a blank putts count does nothing
   const all = card.scores.__stats ||= {};
   const cur = all[s] || {};
   const x = { p: card.pars.map((_, i) => cur.p?.[i] ?? null), g: card.pars.map((_, i) => cur.g?.[i] ?? null), f: card.pars.map((_, i) => cur.f?.[i] ?? null) };
   const v = x[k][hole];
-  x[k][hole] = k === "p" ? PUTT_CYCLE[v ?? ""] : v == null ? true : v ? false : null;
+  // Putts: + from blank is 1, then up to 9; − goes down to 0, and − on 0 clears it back to blank.
+  x[k][hole] = k === "p" ? (d > 0 ? (v == null ? 1 : Math.min(9, v + 1)) : v == null ? null : v === 0 ? null : v - 1) : v == null ? true : v ? false : null;
   if ([x.p, x.g, x.f].every(a => a.every(y => y == null))) delete all[s]; else all[s] = x;
   queueSave(card, "__stats");
 }

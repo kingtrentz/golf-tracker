@@ -900,3 +900,8 @@ table.sc tr.strow td:first-child { text-align: right; padding-right: 4px; font-w
 table.sc tr.strow .sthit { color: var(--good-text); }
 table.sc tr.strow .stmiss { color: var(--warn-text); }
 table.sc tr:has(+ tr.strow) td { border-bottom: 0; }
+/* Putts chip with − and + (Dec 5): one pill, small round buttons either side of the count. */
+.pst .stc.pput { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px; border: 1px solid var(--line); background: var(--surface-2); }
+.pst .stc.pput.e { border-style: dashed; background: transparent; }
+.pst .pput .pv { padding: 0 3px; }
+.pst .pstep { width: 22px; height: 20px; padding: 0; border: 0; border-radius: 999px; background: transparent; font-size: 15px; font-weight: 700; line-height: 1; color: var(--text-2); touch-action: manipulation; }

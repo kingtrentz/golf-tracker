@@ -1905,7 +1905,7 @@ async function flushSaves() {
       for (const s of [...set]) {
         if (DEMO) { set.delete(s); continue; }
         const parsOnly = s === "__pars";
-        const { error } = await sb.rpc("gt_card_score", { p: state.phrase || "", cid: id, slug: parsOnly ? null : s, vals: parsOnly ? null : s === "__drives" ? cardDrives(card) : holeVals(card, s), pars: card.pars });
+        const { error } = await sb.rpc("gt_card_score", { p: state.phrase || "", cid: id, slug: parsOnly ? null : s, vals: parsOnly ? null : s === "__drives" ? cardDrives(card) : s === "__stats" ? cardStats(card) : holeVals(card, s), pars: card.pars });
         if (error) throw error;
         set.delete(s);
       }
@@ -2117,6 +2117,7 @@ function viewCard(id) {
           <div class="popline">${wset[hole] !== undefined ? (wset[hole].length ? `<span class="hwin">${wset[hole].map(p => esc(pname(p))).join(", ").replace(/, ([^,]*)$/, " & $1")} ${wset[hole].length > 1 ? "win" : "wins"} the hole</span>` : `<span class="hhalf">Hole halved</span>`) : ""}${(() => { if (wset[hole] !== undefined) return ""; const g = card.players.filter(p => pops[p][hole] > 0); return card.players.length < 2 ? "" : g.length ? `${g.map(p => esc(pname(p))).join(" & ")} ${g.length > 1 ? "stroke" : "strokes"} here` : "No strokes here"; })()}</div></div>
         <button class="nav" data-act="hole" data-v="${hole + 1}" ${hole === n - 1 ? "disabled" : ""} aria-label="Next hole">›</button>
       </div>
+      ${statNag(card, hole)}
       <div class="satwrap" data-sat="${id}:${hole}" hidden>
         <canvas class="satcv"></canvas>
         <span class="sathint">Drag to measure</span>
@@ -2132,7 +2133,7 @@ function viewCard(id) {
         const v = holeVals(card, s)[hole];
         const pop = pops[s][hole]; const hp = st.pts[s].per[hole];
         return `<div class="prow">
-          <div class="pn">${dot(s)}${esc(pname(s))}${pop > 0 ? `<span class="popb">${pop > 1 ? pop + " strokes" : "stroke"}</span>` : ""}<div class="ps">${hp != null ? `${hp} pt${hp === 1 ? "" : "s"}` : "&nbsp;"}</div></div>
+          <div class="pn">${dot(s)}${esc(pname(s))}${pop > 0 ? `<span class="popb">${pop > 1 ? pop + " strokes" : "stroke"}</span>` : ""}<div class="ps">${hp != null ? `${hp} pt${hp === 1 ? "" : "s"}` : "&nbsp;"}</div>${statChips(card, s, hole)}</div>
           <button class="step" data-act="sc" data-s="${s}" data-d="-1" aria-label="${esc(pname(s))} one less">−</button>
           <button class="val ${v == null ? "empty" : scoreCls(v, card.pars[hole])}" data-act="sc" data-s="${s}" data-d="0" aria-label="${esc(pname(s))} score">${v ?? card.pars[hole]}</button>
           <button class="step" data-act="sc" data-s="${s}" data-d="1" aria-label="${esc(pname(s))} one more">+</button>
@@ -2151,7 +2152,7 @@ function viewCard(id) {
       <tr class="hcp"><td>Hcp</td>${idx.map(i => `<td>${si[i]}</td>`).join("")}<td></td></tr></thead>
       <tbody>${card.players.map(s => { const v = holeVals(card, s); const got = idx.filter(i => v[i] != null);
         const ch = cardCh(card, s), net = ch == null ? null : sum(got.map(i => v[i] - strokesOn(ch, si[i], n)));
-        return `<tr><td>${dot(s)}${esc(pname(s).slice(0, 5))}${ch != null ? `<small class="sch">${ch}</small>` : ""}</td>${idx.map(i => `<td class="${pops[s][i] > 0 ? "pop" : ""} ${wset[i]?.includes(s) ? "won" : ""}"><span class="${v[i] == null ? "" : scoreCls(v[i], card.pars[i])}">${v[i] ?? ""}</span></td>`).join("")}<td><b>${got.length ? sum(got.map(i => v[i])) : ""}</b>${got.length && net != null ? `<small class="snet">net ${net}</small>` : ""}</td></tr>`; }).join("")}${two ? (() => { let up = 0; const run = card.pars.map((_, i) => { if (wins[i] === undefined) return null; up += wins[i] === two.a ? 1 : wins[i] === two.b ? -1 : 0; return up; });
+        return `<tr><td>${dot(s)}${esc(pname(s).slice(0, 5))}${ch != null ? `<small class="sch">${ch}</small>` : ""}</td>${idx.map(i => `<td class="${pops[s][i] > 0 ? "pop" : ""} ${wset[i]?.includes(s) ? "won" : ""}"><span class="${v[i] == null ? "" : scoreCls(v[i], card.pars[i])}">${v[i] ?? ""}</span></td>`).join("")}<td><b>${got.length ? sum(got.map(i => v[i])) : ""}</b>${got.length && net != null ? `<small class="snet">net ${net}</small>` : ""}</td></tr>${statRows(cardStats(card)[s], idx, card.pars)}`; }).join("")}${two ? (() => { let up = 0; const run = card.pars.map((_, i) => { if (wins[i] === undefined) return null; up += wins[i] === two.a ? 1 : wins[i] === two.b ? -1 : 0; return up; });
         return `<tr class="mrow"><td>Match</td>${idx.map(i => run[i] == null ? "<td></td>" : `<td><span class="ms" style="color:${run[i] ? pcolor(run[i] > 0 ? two.a : two.b) : "var(--muted)"}">${run[i] ? Math.abs(run[i]) : "AS"}</span></td>`).join("")}<td></td></tr>`; })() : ""}</tbody></table>`;
   };
   const hl = st.moments.filter(m => m.i < n || m.kind === "great");
@@ -2183,6 +2184,9 @@ function firstOpenHole(card) {
 
 const ADV_MS = 1600, HOLE_SETTLE_MS = 450;
 function goHole(id, h) {
+  // Remember the hole being left (this phone) so the card can remind about its putts, GIR and FIR.
+  const was = localStorage.getItem("golf_hole_" + id);
+  if (was !== null && Number(was) !== h) localStorage.setItem("golf_prevhole_" + id, was);
   viewCard._tab = "game"; viewCard._tabFor = id;
   clearTimeout(cardAction._adv); cardAction._advFor = null; cardAction._moved = Date.now();
   localStorage.setItem("golf_hole_" + id, h); render();
@@ -2192,7 +2196,7 @@ function cardAction(act, b) {
   const id = state.cardId; const card = cardById(id); if (!card) return;
   // Right after the hole changes (a tap or the auto-advance), ignore taps for a moment so quick
   // taps meant for the old hole don't land on the new one or skip a hole.
-  if ((act === "hole" || act === "sc") && Date.now() - (cardAction._moved || 0) < HOLE_SETTLE_MS) return;
+  if ((act === "hole" || act === "sc" || act === "stat") && Date.now() - (cardAction._moved || 0) < HOLE_SETTLE_MS) return;
   if (act === "hole") { goHole(id, Number(b.dataset.v)); return; }
   if (act === "ctab") { viewCard._tab = b.dataset.v; viewCard._tabFor = id; render(); scrollTo(0, 0); return; }
   if (!editing()) return phraseForm();
@@ -2222,6 +2226,23 @@ function cardAction(act, b) {
         goHole(id, hole + 1);
       }, ADV_MS);
     }
+  }
+  if (act === "stat") {
+    const hole = Number(localStorage.getItem("golf_hole_" + id) ?? firstOpenHole(card));
+    localStorage.setItem("golf_hole_" + id, hole);
+    tapStat(card, b.dataset.s, b.dataset.k, hole);
+    // A stat tap while "Hole N next…" is counting down restarts the wait, like a score tap does.
+    const key = id + ":" + hole;
+    if (cardAction._advFor === key) {
+      clearTimeout(cardAction._adv);
+      cardAction._adv = setTimeout(() => {
+        if (cardAction._advFor !== key) return;
+        cardAction._advFor = null;
+        if (state.tab !== "card" || state.cardId !== id || Number(localStorage.getItem("golf_hole_" + id) ?? hole) !== hole) return;
+        goHole(id, hole + 1);
+      }, ADV_MS);
+    }
+    render(); return;
   }
   if (act === "par") {
     const h = Number(b.dataset.v); const p = card.pars[h];
@@ -2342,9 +2363,11 @@ function roundScorecardView(id) {
     return `<table class="sc"><thead><tr><th>${half === 0 ? "Out" : "In"}</th>${idx.map(i => `<th>${i + 1}</th>`).join("")}<th>Tot</th></tr>
       ${pars ? `<tr class="par"><td>Par</td>${idx.map(i => `<td>${pars[i]}</td>`).join("")}<td>${sum(idx.map(i => pars[i]))}</td></tr>` : ""}</thead>
       <tbody>${rounds.map(r => { const v = r.hole_scores, got = idx.filter(i => v[i] != null);
-        return `<tr><td>${dot(r.player)}${esc(pname(r.player).slice(0, 5))}</td>${idx.map(i => `<td><span class="${v[i] == null || !pars ? "" : scoreCls(v[i], pars[i])}">${v[i] ?? "–"}</span></td>`).join("")}<td><b>${got.length ? sum(got.map(i => v[i])) : ""}</b></td></tr>`; }).join("")}</tbody></table>`;
+        return `<tr><td>${dot(r.player)}${esc(pname(r.player).slice(0, 5))}</td>${idx.map(i => `<td><span class="${v[i] == null || !pars ? "" : scoreCls(v[i], pars[i])}">${v[i] ?? "–"}</span></td>`).join("")}<td><b>${got.length ? sum(got.map(i => v[i])) : ""}</b></td></tr>${statRows({ p: r.putts, g: r.gir, f: r.fir }, idx, pars)}`; }).join("")}</tbody></table>`;
   };
-  const totals = rounds.map(r => `<div class="mpr"><span>${dot(r.player)}${esc(pname(r.player))}</span><b>${r.score} <span class="muted">${toPar(r.score, r.par)}${r.points != null ? ` · ${r.points} pts` : ""}</span></b></div>`).join("");
+  const stLine = r => { const c = a => (a || []).filter(v => v != null), p = c(r.putts), g = c(r.gir), f = c(r.fir);
+    return [p.length && `${p.reduce((a, b) => a + b, 0)} putts`, g.length && `GIR ${g.filter(Boolean).length}/${g.length}`, f.length && `FIR ${f.filter(Boolean).length}/${f.length}`].filter(Boolean).join(" · "); };
+  const totals = rounds.map(r => `<div class="mpr"><span>${dot(r.player)}${esc(pname(r.player))}</span><b>${r.score} <span class="muted">${toPar(r.score, r.par)}${r.points != null ? ` · ${r.points} pts` : ""}${stLine(r) ? ` · ${stLine(r)}` : ""}</span></b></div>`).join("");
   openModal(`<h2>${esc(g.course_name)}</h2>
     <p class="muted small rscsub">${fmtDate(g.played_on)}${g.tee_name ? ` · ${esc(g.tee_name)} tees` : ""}${pars ? ` · par ${sum(pars)}` : ""}${r0.match_id ? " · match" : g.solo ? " · solo" : ""}</p>
     ${grid(0)}${grid(1)}
@@ -2651,6 +2674,7 @@ function finishForm(id) {
     <form id="ff">
       ${courseFields({ ...card, par: n === 18 ? parSum : card.par || parSum })}
       <div class="board">${rows.map(x => `<div class="br"><span>${dot(x.s)}${esc(pname(x.s))}</span><span class="n">${x.t.done ? `<b>${x.t.gross}</b> ${fmtToPar(x.t.toPar)} · ${cardPts(card, x.s).pts} pts` : `<span class="warnt">${x.t.thru}/${n} holes, won't be posted</span>`}</span></div>`).join("")}</div>
+      ${statsLeft(card)}
       ${card.players.length > 1 ? `<div class="mpl">${cardPairs(card).map(pr => `<div class="mpr"><span>${esc(pname(pr.a))} v ${esc(pname(pr.b))}</span><b>${esc(pr.text)}</b></div>`).join("")}</div>` : ""}
       ${bet ? `<div class="cbets"><span>Money</span><b>${bet.pays.length ? paysText(bet.pays) : "Nobody pays"}</b></div>${bet.done ? "" : `<p class="hint">${bet.pot ? "The pot only pays once everyone in it finishes every hole, so it pushes." : "Bets that didn't finish push."}</p>`}` : ""}
       <p class="hint">Each finished score goes on that player's round log${card.match_id ? " and the match gets its result" : ""}.${n === 9 ? " 9-hole rounds don't count toward handicaps." : ""}${card.players.some(isGuest) ? " Guests go on the scorecard only." : ""}</p>
@@ -2682,6 +2706,7 @@ function finishForm(id) {
           await save("rounds", { player: x.s, played_on: card.played_on, holes: n, score: x.t.gross, hole_scores: holeVals(card, x.s), points: cardPts(cc, x.s).pts,
             course_name: c.course_name, tee_name: c.tee_name, rating: c.rating, slope: c.slope, par: n === 9 && c.par >= 50 ? parSum : c.par, course_id, match_id: matchId,
             ...(cardDrives(card)[x.s]?.some(v => v != null) ? { drives: card.pars.map((_, i) => cardDrives(card)[x.s][i] ?? null) } : {}),
+            ...roundStats(card, x.s),
             ...(isGuest(x.s) ? { notes: "Guest: " + pname(x.s) } : {}) });
         }
         const gNames = Object.fromEntries(card.players.filter(isGuest).map(s => [s, { name: pname(s) }]));
@@ -2750,7 +2775,7 @@ document.addEventListener("click", e => {
   if (act === "guest") guestForm(id || null);
   if (act === "rsc") roundScorecardView(id);
   if (act === "card-del") { if (confirm("Delete this scorecard? Scores on it are lost.")) remove("cards", id).then(async () => { await loadData(); location.hash = "h2h"; toast("Deleted."); }).catch(err => toast(errMsg(err))); }
-  if (["hole", "sc", "par", "theme", "ctab"].includes(act)) cardAction(act, b);
+  if (["hole", "sc", "par", "theme", "ctab", "stat"].includes(act)) cardAction(act, b);
   if (act === "yds") ydToggle();
   if (act === "drive") { const c = cardById(id); if (c) markDrive(c, Number(b.dataset.v), b); }
   if (act === "drive-who") { const c = cardById(id), a = driveBar._ask; if (c && a && a.id === id) saveDrive(c, b.dataset.s, a.h, a.yds, a.note); }
@@ -2840,7 +2865,7 @@ document.addEventListener("click", e => {
   // Scores typed with no signal are kept on the phone; send them now.
   for (const c of state.cards) {
     try { const saved = JSON.parse(localStorage.getItem("golf_card_" + c.id) || "null");
-      if (saved && editing()) { c.scores = { ...c.scores, ...saved.scores }; c.pars = saved.pars || c.pars; Object.keys(saved.scores || {}).filter(s => !s.startsWith("__")).forEach(s => queueSave(c, s)); if (saved.scores?.__drives) queueSave(c, "__drives"); queueSave(c, "__pars"); } } catch (e) { /* ignore */ }
+      if (saved && editing()) { c.scores = { ...c.scores, ...saved.scores }; c.pars = saved.pars || c.pars; Object.keys(saved.scores || {}).filter(s => !s.startsWith("__")).forEach(s => queueSave(c, s)); if (saved.scores?.__drives) queueSave(c, "__drives"); if (saved.scores?.__stats) queueSave(c, "__stats"); queueSave(c, "__pars"); } } catch (e) { /* ignore */ }
   }
   route();
   alertsInit(); // after the database client is ready
@@ -3592,6 +3617,77 @@ function delDrive(card, s, hole) {
   a[hole] = null;
   if (!a.some(v => v != null)) delete card.scores.__drives[s];
   queueSave(card, "__drives"); render();
+}
+// ---------- Putts, GIR, FIR: three small chips per family player on each hole ----------
+// Live: card.scores.__stats = { slug: { p: [putts], g: [GIR], f: [FIR] } } (one entry per hole, null = not entered),
+// saved through gt_card_score like __drives. Posted: rounds.putts / rounds.gir / rounds.fir (supabase/migrations/2026-12-05_hole_stats.sql).
+// Nothing is filled for you: every chip starts blank. Putts tap through 1, 2, 3, 4, 0, blank; GIR and FIR tap through
+// hit (✓), missed (✗), blank. FIR only on par 4s and 5s. Guests get no chips.
+const cardStats = card => card?.scores?.__stats || {};
+const PUTT_CYCLE = { "": 1, 1: 2, 2: 3, 3: 4, 4: 0, 0: null };
+const statOn = (card, s) => !isGuest(s);
+function statOf(card, s, hole) {
+  const x = cardStats(card)[s] || {};
+  return { p: x.p?.[hole] ?? null, g: x.g?.[hole] ?? null, f: x.f?.[hole] ?? null };
+}
+function statChips(card, s, hole) {
+  if (!statOn(card, s)) return "";
+  const id = card.id, v = statOf(card, s, hole);
+  const yn = (k, lbl, x) => `<button type="button" class="stc ${x == null ? "e" : x ? "y" : "n"}" data-act="stat" data-id="${id}" data-s="${s}" data-k="${k}" aria-label="${esc(pname(s))} ${lbl}">${lbl}${x == null ? "" : x ? " ✓" : " ✗"}</button>`;
+  return `<div class="pst"><button type="button" class="stc ${v.p == null ? "e" : "y0"}" data-act="stat" data-id="${id}" data-s="${s}" data-k="p" aria-label="${esc(pname(s))} putts">${v.p == null ? "putts" : `${v.p} putt${v.p === 1 ? "" : "s"}`}</button>${yn("g", "GIR", v.g)}${card.pars[hole] >= 4 ? yn("f", "FIR", v.f) : ""}</div>`;
+}
+function tapStat(card, s, k, hole) {
+  const all = card.scores.__stats ||= {};
+  const cur = all[s] || {};
+  const x = { p: card.pars.map((_, i) => cur.p?.[i] ?? null), g: card.pars.map((_, i) => cur.g?.[i] ?? null), f: card.pars.map((_, i) => cur.f?.[i] ?? null) };
+  const v = x[k][hole];
+  x[k][hole] = k === "p" ? PUTT_CYCLE[v ?? ""] : v == null ? true : v ? false : null;
+  if ([x.p, x.g, x.f].every(a => a.every(y => y == null))) delete all[s]; else all[s] = x;
+  queueSave(card, "__stats");
+}
+// On submit each round keeps its own lists: rounds.putts (int[]), rounds.gir and rounds.fir (boolean[]).
+function roundStats(card, s) {
+  const x = cardStats(card)[s]; if (!x || isGuest(s)) return {};
+  const arr = k => card.pars.map((_, i) => x[k]?.[i] ?? null), out = {};
+  for (const [k, col] of [["p", "putts"], ["g", "gir"], ["f", "fir"]]) { const a = arr(k); if (a.some(v => v != null)) out[col] = a; }
+  return out;
+}
+// Submit round: one small line naming holes still missing a stat, for players who are tracking them.
+function statsLeft(card) {
+  const st = cardStats(card);
+  const who = card.players.filter(s => statOn(card, s) && st[s]).map(s => [s, card.pars.map((_, i) => statGaps(card, s, i).length ? i + 1 : null).filter(Boolean)]).filter(([, h]) => h.length);
+  const runs = h => h.reduce((o, x) => { const r = o[o.length - 1]; if (r && x === r[1] + 1) r[1] = x; else o.push([x, x]); return o; }, [])
+    .map(([a, b]) => a === b ? a : b === a + 1 ? `${a}, ${b}` : `${a} to ${b}`).join(", ");
+  return who.length ? `<p class="hint">Putts, GIR or FIR not in yet: ${who.map(([s, h]) => `${esc(pname(s))} hole${h.length > 1 ? "s" : ""} ${runs(h)}`).join(" · ")}. Keep playing to add them.</p>` : "";
+}
+// Scorecard rows under a player's scores: putts (total), GIR and FIR (hit / holes entered). Only for a player with stats.
+// pars may be null (a posted round whose course has no pars), then FIR shows on every hole it was entered.
+function statRows(x, idx, pars) {
+  if (!x || ![x.p, x.g, x.f].some(a => a?.some(v => v != null))) return "";
+  const yn = v => v == null ? "" : v ? `<span class="sthit">✓</span>` : `<span class="stmiss">✗</span>`;
+  const row = (lbl, a, cell, tot) => a?.some((v, i) => idx.includes(i) && v != null) ? `<tr class="strow"><td>${lbl}</td>${idx.map(i => `<td>${cell(a[i], i)}</td>`).join("")}<td>${tot(idx.map(i => a[i]).filter(v => v != null))}</td></tr>` : "";
+  const frac = got => `${got.filter(Boolean).length}/${got.length}`;
+  return row("putts", x.p, v => v ?? "", got => got.reduce((a, b) => a + b, 0))
+    + row("GIR", x.g, v => yn(v), frac)
+    + row("FIR", x.f, (v, i) => pars && pars[i] < 4 ? "" : yn(v), frac);
+}
+// What's still missing on a hole for one player (only once they have a score there).
+function statGaps(card, s, hole) {
+  if (!statOn(card, s) || holeVals(card, s)[hole] == null) return [];
+  const v = statOf(card, s, hole);
+  return [v.p == null && "putts", v.g == null && "GIR", card.pars[hole] >= 4 && v.f == null && "FIR"].filter(Boolean);
+}
+// The small reminder for the last hole this phone was on. Once anyone has entered a stat on the card, it only
+// names the players who are tracking; before that it names every family player with a score on that hole.
+function statNag(card, hole) {
+  const raw = localStorage.getItem("golf_prevhole_" + card.id), prev = Number(raw);
+  if (raw === null || !Number.isInteger(prev) || prev === hole || prev < 0 || prev >= card.pars.length) return "";
+  const st = cardStats(card), tracking = card.players.filter(s => statOn(card, s) && st[s]);
+  const who = (tracking.length ? tracking : card.players).map(s => [s, statGaps(card, s, prev)]).filter(([, g]) => g.length);
+  if (!who.length) return "";
+  const list = a => a.length > 1 ? a.slice(0, -1).join(", ") + " & " + a[a.length - 1] : a[0];
+  const txt = who.length === 1 ? `${esc(pname(who[0][0]))}'s ${list(who[0][1])}` : who.map(([s, g]) => `${esc(pname(s))} ${list(g)}`).join(" · ");
+  return `<button type="button" class="statnag" data-act="hole" data-v="${prev}">Hole ${prev + 1}: add ${txt} ›</button>`;
 }
 // "I'm on the tee" / "I'm on the green": save one point of an unmapped hole at your GPS spot, as you play.
 // Keeps whatever was saved before for the other point; the satellite shows once both are known.

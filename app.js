@@ -44,6 +44,10 @@ const bettors = card => card.players.filter(s => inMoney(card, s));
 // when it has no match and no other family player posted a round that day at that course and tee (guests can ride along).
 // Solo rounds count toward the handicap like any round; head to head, Master Champ and money only read matches.
 const cardSolo = card => card?.scores?.__meta?.solo ? card.players[0] : null;
+// Guests picked when a round was scheduled, as one short line.
+const planGuests = m => { const g = Object.keys(m.guests || {}); return g.length ? `<div class="note">With ${g.map(s => esc(pname(s))).join(", ")}</div>` : ""; };
+// A scheduled Individual round: one family player (guests ride in matches.guests). Never a match: it is deleted when its card starts.
+const soloPlan = m => m?.players?.length === 1;
 const roundKey = r => `${r.played_on}|${r.course_name}|${r.tee_name || ""}`;
 const isSoloRound = r => !r.match_id && !state.rounds.some(x => x.id !== r.id && roundKey(x) === roundKey(r));
 
@@ -306,7 +310,7 @@ function splitGuests() {
   state.rounds = all.filter(r => !isGuest(r.player));
   state.guestRounds = all.filter(r => isGuest(r.player));
   for (const r of state.guestRounds) { const m = /^Guest: (.+)$/.exec(r.notes || ""); if (m && !GUESTS[r.player]) GUESTS[r.player] = { name: m[1] }; }
-  for (const m of state.matches) noteGuests(m.bets?.result?.guests);
+  for (const m of state.matches) { noteGuests(m.bets?.result?.guests); noteGuests(m.guests); }
   for (const c of state.cards) noteGuests(cardGuests(c));
   for (const g of state.guests) GUESTS["g_" + g.id] = { name: guestName(g), hcp: g.handicap };
 }
@@ -601,17 +605,19 @@ function viewH2H() {
   const upRows = upcoming.map(m => {
     const d = daysBetween(today(), m.scheduled_for);
     const live = cardForMatch(m.id);
-    const when = live ? "in progress" : d > 1 ? (d < 7 ? dayName(m.scheduled_for) : `in ${d} days`) : d === 1 ? "tomorrow" : d === 0 ? "today" : "needs results";
+    const solo = soloPlan(m);
+    const when = live ? "in progress" : d > 1 ? (d < 7 ? dayName(m.scheduled_for) : `in ${d} days`) : d === 1 ? "tomorrow" : d === 0 ? "today" : solo ? "missed" : "needs results";
     const hasCourse = m.rating && m.slope && m.par;
     return `<div class="match ${d < 0 ? "due" : ""}">
       <div class="mh"><b>${fmtDate(m.scheduled_for)}</b>${m.tee_time ? ` · ${esc(m.tee_time)}` : ""}<span class="when">${when}</span></div>
       <div class="mc">${esc(m.course_name || "Course TBD")}${m.tee_name ? `<span class="tee">${esc(m.tee_name)}</span>` : ""}${isTitle(m) ? `<span class="tag gold">🏆 title match</span>` : ""}<span class="tag">${SCORING_LABEL[m.scoring] || m.scoring}</span></div>
-      <div class="mp">${m.players.map(s => `<span>${dot(s)}${esc(pname(s))}</span>`).join(" vs ")}</div>
-      ${hasCourse && m.scoring !== "gross" ? strokesLine(m, m.players) : ""}
+      <div class="mp">${m.players.map(s => `<span>${dot(s)}${esc(pname(s))}</span>`).join(" vs ")}${solo ? `<span class="tag">solo</span>` : ""}</div>
+      ${planGuests(m)}
+      ${hasCourse && !solo && m.scoring !== "gross" ? strokesLine(m, m.players) : ""}
       ${m.notes ? `<div class="note">${esc(m.notes)}</div>` : ""}
       ${m.bets && !live ? `<div class="note">Bets ${stakesText(m.bets, 18)}</div>` : ""}
       ${live || d < 0 ? "" : `<div data-mmap="${m.id}">${matchMapNote(m)}</div>`}
-      ${live ? `<div class="acts"><a class="btnlink" href="#card/${live.id}">Open scorecard ›</a></div>` : `<div class="ed acts"><button class="primary" data-act="start-match" data-id="${m.id}">Start match</button><button data-act="results" data-id="${m.id}">Post results</button><button class="link" data-act="edit-match" data-id="${m.id}">Edit</button></div>`}
+      ${live ? `<div class="acts"><a class="btnlink" href="#card/${live.id}">Open scorecard ›</a></div>` : `<div class="ed acts"><button class="primary" data-act="start-match" data-id="${m.id}">${solo ? "Start round" : "Start match"}</button>${solo ? "" : `<button data-act="results" data-id="${m.id}">Post results</button>`}<button class="link" data-act="edit-match" data-id="${m.id}">Edit</button></div>`}
     </div>`;
   }).join("");
 
@@ -1254,42 +1260,58 @@ function roundForm(r) {
   });
 }
 
+// Schedule a round ahead: a Match (the family playing each other) or an Individual round (one family player, guests can
+// come along). Guests picked here ride in matches.guests and fill the start form on the day.
 function matchForm(mt) {
   const editing = !!mt;
   mt = mt || { scheduled_for: today(), players: PLAYERS.map(p => p.slug), scoring: "match", title_match: true, status: "scheduled" };
+  const solo0 = soloPlan(mt), mpl = solo0 ? PLAYERS.map(p => p.slug) : mt.players;
   openModal(`<h2>${editing ? "Edit round" : "Schedule a round"}</h2>
     <form id="mf">
+      <label>Round<select name="kind"><option value="match" ${solo0 ? "" : "selected"}>Match</option><option value="solo" ${solo0 ? "selected" : ""}>Individual</option></select></label>
       <div class="row2"><label>Date<input type="date" name="scheduled_for" value="${mt.scheduled_for}" required></label>
       <label>Tee time<input name="tee_time" value="${esc(mt.tee_time || "")}" placeholder="optional"></label></div>
       ${courseFields(mt)}
-      <fieldset><legend>Players</legend>${PLAYERS.map(p => `<label class="chk"><input type="checkbox" name="pl" value="${p.slug}" ${mt.players.includes(p.slug) ? "checked" : ""}> ${dot(p.slug)}${esc(p.name)}</label>`).join("")}</fieldset>
-      <div class="row2"><label>Scoring<select name="scoring"><option value="match" ${mt.scoring === "match" ? "selected" : ""}>Match play</option><option value="net" ${mt.scoring === "net" ? "selected" : ""}>Net stroke play</option><option value="gross" ${mt.scoring === "gross" ? "selected" : ""}>Gross</option></select></label>
+      <fieldset class="kmatch" ${solo0 ? "hidden" : ""}><legend>Players</legend>${PLAYERS.map(p => `<label class="chk"><input type="checkbox" name="pl" value="${p.slug}" ${mpl.includes(p.slug) ? "checked" : ""}> ${dot(p.slug)}${esc(p.name)}</label>`).join("")}</fieldset>
+      <label class="ksolo" ${solo0 ? "" : "hidden"}>Whose round<select name="who">${PLAYERS.map(p => `<option value="${p.slug}" ${solo0 && p.slug === mt.players[0] ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
+      <div class="row2 kmatch" ${solo0 ? "hidden" : ""}><label>Scoring<select name="scoring"><option value="match" ${mt.scoring === "match" ? "selected" : ""}>Match play</option><option value="net" ${mt.scoring === "net" ? "selected" : ""}>Net stroke play</option><option value="gross" ${mt.scoring === "gross" ? "selected" : ""}>Gross</option></select></label>
       <label class="chk tm"><input type="checkbox" name="title_match" ${isTitle(mt) ? "checked" : ""}> 🏆 Title match</label></div>
-      <p class="hint" id="tmhint">Title matches need all three of you.</p>
+      <p class="hint kmatch" id="tmhint" ${solo0 ? "hidden" : ""}>Title matches need all three of you.</p>
+      ${guestPicker()}
       <label>Notes<input name="notes" value="${esc(mt.notes || "")}" placeholder="optional"></label>
       <div class="acts"><button class="primary" type="submit">Save</button>${editing ? `<button type="button" class="danger" id="del">Delete</button>` : ""}</div>
     </form>`, m => {
     const f = $("#mf", m); wireCoursePicker(f);
+    const gpick = wireGuestPicker(f, null, mt.guests) || { pending: () => false, commit: async () => ({ slugs: [], meta: {} }) };
     const syncTitle = () => { const all = f.querySelectorAll("[name=pl]:checked").length === PLAYERS.length;
-      f.title_match.disabled = !all; if (!all) f.title_match.checked = false; $("#tmhint", m).hidden = all; };
+      f.title_match.disabled = !all; if (!all) f.title_match.checked = false; $("#tmhint", m).hidden = all || f.kind.value === "solo"; };
+    f.kind.onchange = () => {
+      const sk = f.kind.value === "solo";
+      f.querySelectorAll(".kmatch").forEach(x => x.hidden = sk);
+      f.querySelectorAll(".ksolo").forEach(x => x.hidden = !sk);
+      syncTitle();
+    };
     f.querySelectorAll("[name=pl]").forEach(x => x.addEventListener("change", syncTitle)); syncTitle();
     f.onsubmit = async e => {
       e.preventDefault();
-      const c = readCourse(f);
-      const players = [...f.querySelectorAll("[name=pl]:checked")].map(x => x.value);
-      if (players.length < 2) return toast("Pick at least 2 players.");
-      const row = { scheduled_for: f.scheduled_for.value, tee_time: f.tee_time.value.trim() || null, players, scoring: f.scoring.value,
-        title_match: f.title_match.checked && players.length === PLAYERS.length, notes: f.notes.value.trim() || null, course_name: c.course_name || null, tee_name: c.tee_name,
+      const c = readCourse(f), isSolo = f.kind.value === "solo";
+      const players = isSolo ? [f.who.value] : [...f.querySelectorAll("[name=pl]:checked")].map(x => x.value);
+      if (!isSolo && players.length < 2) return toast("Pick at least 2 players, or set Round to Individual.");
+      if (gpick.pending()) return toast("Tap Add to round for the guest first, or Cancel.");
+      const row = { scheduled_for: f.scheduled_for.value, tee_time: f.tee_time.value.trim() || null, players, scoring: isSolo ? (solo0 ? mt.scoring : "net") : f.scoring.value,
+        title_match: !isSolo && f.title_match.checked && players.length === PLAYERS.length, notes: f.notes.value.trim() || null, course_name: c.course_name || null, tee_name: c.tee_name,
         rating: c.rating, slope: c.slope, par: c.par, status: mt.status || "scheduled" };
       try {
+        const gx = await gpick.commit();
+        row.guests = gx.slugs.length ? gx.meta : null;
         if (c.course_name && c.rating && c.slope && c.par) row.course_id = await ensureCourse({ ...c, name: c.course_name });
         await save("matches", row, editing ? mt.id : null);
         if (row.course_name) { ydLoadFile(); ydFetchLive({ course_name: row.course_name, course_id: row.course_id, pars: state.courses.find(x => x.id === row.course_id)?.pars || Array(18).fill(4) }).catch(() => {}); }
-        closeModal(); await refresh(); toast("Match saved.");
+        closeModal(); await refresh(); toast(isSolo ? "Round saved." : "Match saved.");
       } catch (err) { toast("Couldn't save: " + errMsg(err)); }
     };
     if (editing) $("#del", m).onclick = async () => {
-      if (!confirm("Delete this match? Rounds posted from it stay on each player's log.")) return;
+      if (!confirm(solo0 ? "Delete this round?" : "Delete this match? Rounds posted from it stay on each player's log.")) return;
       try {
         for (const r of state.rounds.filter(r => r.match_id === mt.id)) await save("rounds", { match_id: null }, r.id);
         await remove("matches", mt.id); closeModal(); await refresh(); toast("Deleted.");
@@ -1855,10 +1877,11 @@ function liveStrip() {
       out.push(`<section class="spot ${isToday ? "today" : ""}">
         <div class="sl">${isToday ? "Today's round" : "Upcoming round"}<span class="sw">${whenText(next.scheduled_for)}${next.tee_time ? " · " + esc(next.tee_time) : ""}</span></div>
         <div class="sc2">${esc(next.course_name || "Course TBD")}${next.tee_name ? `<span class="tee">${esc(next.tee_name)}</span>` : ""}${isTitle(next) ? `<span class="tag gold">🏆 title match</span>` : ""}</div>
-        <div class="sb">${next.players.map(s => `<span>${dot(s)}${esc(pname(s))}</span>`).join(`<span class="muted">vs</span>`)}</div>
-        ${hasCourse && next.scoring !== "gross" ? strokesLine(next, next.players) : ""}
+        <div class="sb">${next.players.map(s => `<span>${dot(s)}${esc(pname(s))}</span>`).join(`<span class="muted">vs</span>`)}${soloPlan(next) ? `<span class="muted">solo</span>` : ""}</div>
+        ${planGuests(next)}
+        ${hasCourse && !soloPlan(next) && next.scoring !== "gross" ? strokesLine(next, next.players) : ""}
         <div data-mmap="${next.id}">${matchMapNote(next)}</div>
-        <div class="acts"><button class="primary${isToday ? " big" : ""}" data-act="start-match" data-id="${next.id}">Start match</button>${isToday ? "" : `<span class="ss">Tap when you tee off.</span>`}</div>
+        <div class="acts"><button class="primary${isToday ? " big" : ""}" data-act="start-match" data-id="${next.id}">${soloPlan(next) ? "Start round" : "Start match"}</button>${isToday ? "" : `<span class="ss">Tap when you tee off.</span>`}</div>
       </section>`);
     }
   }
@@ -2353,10 +2376,12 @@ function guestPicker() {
     <p class="hint">Guests play the game on the card. Tick In the money to put them in the bets too. Guests never count in head to head, Master Champ or money totals.</p></div>`;
 }
 // Returns { commit } once wired: commit() saves new or changed guests and returns { slugs, meta }.
-function wireGuestPicker(root, onChange) {
+// init: guests already picked for a scheduled round ({ "g_<id>": { name, hcp, money } }), shown on the list to start with.
+function wireGuestPicker(root, onChange, init) {
   const box = root.querySelector(".gpicker"); if (!box) return null;
   const q = n => box.querySelector(`[name=${n}]`);
-  const list = []; // { id, first, last, hcp, money }
+  const list = Object.entries(init || {}).map(([slug, x]) => { const id = slug.slice(2), g = state.guests.find(y => y.id === id), nm = String(x.name || "Guest").split(" ");
+    return { id, first: g?.first_name || nm[0], last: g ? g.last_name || "" : nm.slice(1).join(" "), hcp: g?.handicap ?? x.hcp ?? 0, money: !!x.money }; }); // { id, first, last, hcp, money }
   let adding = null; // saved guest id being added, or "new"
   const paint = () => {
     box.querySelector(".glist").innerHTML = list.map((g, i) => `<div class="grow"><span class="gname">${dot("g_x")}${esc([g.first, g.last].filter(Boolean).join(" "))} <small class="muted">hcp ${fmtIdx(g.hcp)}</small></span>
@@ -2460,10 +2485,10 @@ function startMatch(mt) {
   if (!tees.length) return cardForm(mt); // course not saved yet: full form (course, tees, ratings)
   let pick = tees.find(t => t.tee_name === mt.tee_name) || tees[Math.floor(tees.length / 2)];
   const has18 = tees[0].pars?.length !== 9;
-  const multi = mt.players.length > 1;
-  const initGame = mt.scoring === "gross" ? "stroke" : (mt.scoring || "match");
-  openModal(`<div class="step1"><h2>Start match</h2>
-    <p class="hint">${esc(mt.course_name)} · ${mt.players.map(pname).map(esc).join(" vs ")}</p>
+  const multi = mt.players.length > 1, solo = soloPlan(mt);
+  const initGame = solo ? "stroke" : mt.scoring === "gross" ? "stroke" : (mt.scoring || "match");
+  openModal(`<div class="step1"><h2>${solo ? "Start round" : "Start match"}</h2>
+    <p class="hint">${esc(mt.course_name)} · ${mt.players.map(pname).map(esc).join(" vs ")}${solo ? " · solo round" : ""}</p>
     <div class="laylbl">What tees are you playing?</div>
     <div class="teepick">${tees.map(t => `<button type="button" class="teeopt ${t.id === pick.id ? "on" : ""}" data-tee="${t.id}"><b>${esc(t.tee_name || "Tees")}</b><span>${t.rating}/${t.slope}</span></button>`).join("")}</div>
     ${has18 ? `<div class="laylbl">Holes</div><div class="seg2"><button type="button" class="on" data-holes="18">18</button><button type="button" data-holes="9">Front 9</button></div>` : ""}
@@ -2475,7 +2500,7 @@ function startMatch(mt) {
     <p class="muted small">Not the right course? <button class="link" id="smfull">Change course or players</button></p></div>`, m => {
     let holes = has18 ? 18 : 9, game = initGame, betsOn = multi;
     const syncBets = wireBets(m, holes);
-    const gpick = wireGuestPicker(m, money => { betsOn = mt.players.length + money > 1; m.querySelector(".smbets").hidden = !betsOn; });
+    const gpick = wireGuestPicker(m, money => { betsOn = mt.players.length + money > 1; m.querySelector(".smbets").hidden = !betsOn; }, mt.guests);
     const preview = () => {
       if (game === "stroke" || game === "gross") { $("#smstrokes", m).textContent = "Gross stroke play: playing straight up, no strokes."; return; }
       const c = { rating: pick.rating, slope: pick.slope, par: pick.par };
@@ -2510,11 +2535,12 @@ function startMatch(mt) {
         async (pars, sis, toCourse, hcpOv) => {
           if (toCourse) await saveCourseCard(pick.name, pars, sis);
           const sc = dbScoring(game);
-          await save("matches", { course_id: pick.id, tee_name: pick.tee_name, rating: pick.rating, slope: pick.slope, par: pick.par, scoring: sc, bets }, mt.id);
-          const meta = { game, ...(Object.keys(hcpOv || {}).length ? { hcp: hcpOv } : {}), ...(gx.slugs.length ? { guests: gx.meta } : {}) };
+          if (!solo) await save("matches", { course_id: pick.id, tee_name: pick.tee_name, rating: pick.rating, slope: pick.slope, par: pick.par, scoring: sc, bets }, mt.id);
+          const meta = { game, ...(Object.keys(hcpOv || {}).length ? { hcp: hcpOv } : {}), ...(gx.slugs.length ? { guests: gx.meta } : {}), ...(solo ? { solo: true } : {}) };
           const id = await save("cards", { played_on: today(), course_id: pick.id, course_name: pick.name, tee_name: pick.tee_name,
-            rating: pick.rating, slope: pick.slope, par: pick.par, pars, sis, players: allPlayers, scores: { __meta: meta }, match_id: mt.id,
+            rating: pick.rating, slope: pick.slope, par: pick.par, pars, sis, players: allPlayers, scores: { __meta: meta }, match_id: solo ? null : mt.id,
             scoring: sc, status: "live", bets });
+          if (solo) await remove("matches", mt.id); // the plan is now a live solo card
           localStorage.setItem("golf_hole_" + id, "0");
           closeModal(); await loadData(); location.hash = "card/" + id;
         });
@@ -2528,17 +2554,22 @@ function startMatch(mt) {
 // with the same family players, which is what the old Match dropdown did.
 function cardForm(fromMatch, solo) {
   if (!editing()) return phraseForm(() => cardForm(fromMatch, solo));
+  const nearAll = state.matches.filter(m => m.status === "scheduled" && Math.abs(daysBetween(today(), m.scheduled_for)) <= 1);
+  const near = nearAll.filter(m => !soloPlan(m)), nearSolo = nearAll.filter(soloPlan);
+  // A scheduled Individual round fills the form (course, guests) the way a scheduled match does.
+  let plan = null;
+  if (soloPlan(fromMatch)) { plan = fromMatch; solo = plan.players[0]; }
+  else if (solo) { const ps = nearSolo.filter(x => x.players[0] === solo); plan = ps.length === 1 ? ps[0] : null; }
   if (solo) fromMatch = null;
-  const near = state.matches.filter(m => m.status === "scheduled" && Math.abs(daysBetween(today(), m.scheduled_for)) <= 1);
-  const m0 = fromMatch || (!solo && near.length === 1 ? near[0] : null);
+  const m0 = plan || fromMatch || (!solo && near.length === 1 ? near[0] : null);
   const v = m0 ? { ...m0, ...(state.courses.find(c => c.id === m0.course_id) || {}), course_name: m0.course_name } : {};
   const kind0 = solo ? "solo" : "match";
   openModal(`<div class="step1"><h2>Start a scorecard</h2>
     <form id="cf">
       <label>Round<select name="kind"><option value="match" ${kind0 === "match" ? "selected" : ""}>Match</option><option value="solo" ${kind0 === "solo" ? "selected" : ""}>Individual</option></select></label>
-      <p class="hint kmatch" ${kind0 === "match" ? "" : "hidden"}>The family plays each other: counts for head to head, Master Champ and money, and each score moves that player's handicap.${m0 ? ` Goes with the ${fmtShort(m0.scheduled_for)} match.` : ""}</p>
+      <p class="hint kmatch" ${kind0 === "match" ? "" : "hidden"}>The family plays each other: counts for head to head, Master Champ and money, and each score moves that player's handicap.${m0 && !plan ? ` Goes with the ${fmtShort(m0.scheduled_for)} match.` : ""}</p>
       <p class="hint ksolo" ${kind0 === "solo" ? "" : "hidden"}>One family player's round: only their score goes on their tab and moves their handicap. Not head to head, Master Champ or money totals. Guests can play along and bet.</p>
-      <fieldset class="kmatch" ${kind0 === "match" ? "" : "hidden"}><legend>Who's playing</legend>${PLAYERS.map(p => `<label class="chk"><input type="checkbox" name="pl" value="${p.slug}" ${(m0 ? m0.players : PLAYERS.map(x => x.slug)).includes(p.slug) ? "checked" : ""}> ${dot(p.slug)}${esc(p.name)}</label>`).join("")}</fieldset>
+      <fieldset class="kmatch" ${kind0 === "match" ? "" : "hidden"}><legend>Who's playing</legend>${PLAYERS.map(p => `<label class="chk"><input type="checkbox" name="pl" value="${p.slug}" ${(m0 && !plan ? m0.players : PLAYERS.map(x => x.slug)).includes(p.slug) ? "checked" : ""}> ${dot(p.slug)}${esc(p.name)}</label>`).join("")}</fieldset>
       <label class="chk tm kmatch" ${kind0 === "match" ? "" : "hidden"}><input type="checkbox" name="title_match" ${m0 && isTitle(m0) ? "checked" : ""}> 🏆 Title match</label>
       <p class="hint kmatch tmhint" ${kind0 === "match" ? "" : "hidden"}>Title matches need all three of you. The belt only moves if all three post a score.</p>
       <label class="ksolo" ${kind0 === "solo" ? "" : "hidden"}>Whose round<select name="who">${PLAYERS.map(p => `<option value="${p.slug}" ${p.slug === solo ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
@@ -2546,13 +2577,13 @@ function cardForm(fromMatch, solo) {
       <div class="row2"><label>Date<input type="date" name="played_on" value="${today()}" required></label>
       <label>Holes<select name="holes"><option>18</option><option>9</option></select></label></div>
       ${courseFields(v)}
-      <div class="laylbl">Bets</div>${betFields(m0?.bets === undefined ? BET_DEFAULT : m0.bets, 18)}
+      <div class="laylbl">Bets</div>${betFields(plan || m0?.bets === undefined ? BET_DEFAULT : m0.bets, 18)}
       ${gameSelectHtml(solo ? "stroke" : m0?.scoring === "gross" ? "stroke" : (m0?.scoring || "match"))}
       <div class="acts"><button class="primary" type="submit">Check scorecard ›</button></div>
     </form></div>`, m => {
     const f = $("#cf", m); wireCoursePicker(f);
     const syncBets = wireBets(f, 18) || (() => {});
-    const gpick = wireGuestPicker(f) || { pending: () => false, commit: async () => ({ slugs: [], meta: {} }) };
+    const gpick = wireGuestPicker(f, null, m0?.guests) || { pending: () => false, commit: async () => ({ slugs: [], meta: {} }) };
     f.holes.onchange = () => syncBets(Number(f.holes.value));
     f.kind.onchange = () => {
       const sk = f.kind.value === "solo";
@@ -2601,6 +2632,9 @@ function cardForm(fromMatch, solo) {
           const id = await save("cards", row);
           // The box was set from this match only when the form opened on it; otherwise ticking it can make it a title match but never unmakes one.
           if (mt) await save("matches", { scoring: sc, bets, ...(title || mt === m0 ? { title_match: title } : {}) }, mt.id);
+          // A scheduled Individual round for this player (the one that filled the form, or one set for the card's date) is now this card: take it off the upcoming list.
+          const sp = isSolo ? (plan?.players[0] === players[0] ? plan : nearSolo.find(x => x.players[0] === players[0] && x.scheduled_for === row.played_on)) : null;
+          if (sp) await remove("matches", sp.id);
           localStorage.setItem("golf_hole_" + id, "0");
           closeModal(); await loadData(); location.hash = "card/" + id;
         });

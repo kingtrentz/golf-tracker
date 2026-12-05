@@ -87,6 +87,7 @@ create table if not exists cards (
 -- Bets (front 9, back 9, game, presses) on live cards; stakes + money result on matches.
 alter table cards   add column if not exists bets jsonb;
 alter table matches add column if not exists bets jsonb;
+alter table matches add column if not exists guests jsonb;  -- guests picked when a round is scheduled (2026-12-05)
 
 -- Gallery: public "photos" storage bucket (read by anyone). Uploads and deletes go through
 -- the "gallery" edge function, which checks the phrase and hands out signed upload URLs.

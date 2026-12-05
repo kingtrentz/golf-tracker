@@ -2889,7 +2889,18 @@ function ydCourse(card) {
 }
 // Tee/green points tapped on the satellite (hole_pins table) win over the map data. A tapped green is a point,
 // so it gets a small ring around it (front/back aren't shown for it, only the middle).
+// A 9-hole course played twice (CFG.nineTwice): holes 10 to 18 use the map of holes 1 to 9.
+const nineTwice = name => (CFG.nineTwice || []).includes(name);
+// Mapping and "not mapped" counts on such a course only deal with its 9 real holes.
+const mapCard = card => card && nineTwice(card.course_name) && card.pars?.length > 9 ? { ...card, pars: card.pars.slice(0, 9), sis: null } : card;
 function ydGreens(card) {
+  const out = ydGreens1(card);
+  if (!out || !nineTwice(card.course_name)) return out;
+  const o = { ...out };
+  for (let h = 10; h <= 18; h++) if (!o[h] && !o[String(h)] && (o[h - 9] || o[String(h - 9)])) o[h] = o[h - 9] || o[String(h - 9)];
+  return o;
+}
+function ydGreens1(card) {
   const base = ydBase(card), pins = (state.hole_pins || []).filter(p => p.course_name === card.course_name);
   if (!pins.length) return base;
   const out = { ...(base || {}) };
@@ -3352,6 +3363,7 @@ function holeList(ns) {
 // Before teeing off: say which holes have no map, so they can be tapped in first.
 function unmappedNote(pc) {
   if (!pc) return "";
+  pc = mapCard(pc);
   ydLoadFile(); ydGreens(pc);
   if (!ydDone(pc)) return "";
   const n = pc.pars.length, miss = [...Array(n).keys()].filter(i => !ydHole(pc, i)).map(i => i + 1);
@@ -3366,7 +3378,7 @@ function matchPc(m) {
   return c ? { course_name: m.course_name, course_id: m.course_id || c.id, pars: c.pars, sis: c.sis || null } : null; // no pars saved: can't tell which holes
 }
 function matchMapNote(m) {
-  const pc = matchPc(m); if (!pc) return "";
+  const pc = mapCard(matchPc(m)); if (!pc) return "";
   ydLoadFile(); ydGreens(pc);
   if (!ydDone(pc)) return "";
   const n = pc.pars.length, miss = [...Array(n).keys()].filter(i => !ydHole(pc, i));
@@ -3391,6 +3403,7 @@ function pinCtx(card) {
 }
 async function openPinMap(card, hole) {
   if (!editing()) return phraseForm(() => openPinMap(card, hole));
+  if (mapCard(card) !== card) return openPinMap(mapCard(card), hole % 9);
   const course = card.course_name, n = card.pars.length;
   const missing = () => [...Array(n).keys()].filter(i => !ydHole(card, i));
   let no, bh, pin, pts, moved, mode, dirty = false;
@@ -3693,6 +3706,7 @@ function statNag(card, hole) {
 // Keeps whatever was saved before for the other point; the satellite shows once both are known.
 function gpsPin(card, hole, k, btn) {
   if (!editing()) return phraseForm(() => gpsPin(card, hole, k));
+  if (mapCard(card) !== card) return gpsPin(mapCard(card), hole % 9, k, btn);
   if (!("geolocation" in navigator)) return toast("GPS not supported on this device");
   const course = card.course_name, no = hole + 1;
   const label = btn?.textContent;

@@ -9,6 +9,8 @@ window.GOLF_CONFIG = {
   supabaseAnonKey: "sb_publishable_pS1HaPnUl9XG3E9uusrQHw_cbul3r1I",
   // Course a club opens on when it has more than one (otherwise the one played most).
   defaultCourses: { "Hermitage Golf Course": "General's Retreat" },
+  // 9-hole courses played twice for 18: holes 10 to 18 are holes 1 to 9 again (same tees, greens and maps).
+  nineTwice: ["Paul Walker Golf Course"],
   players: [
     { slug: "trent", name: "Trent", color: "#3987e5" },
     { slug: "logan", name: "Logan", color: "#ef7d22" },

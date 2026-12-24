@@ -1526,7 +1526,7 @@ function settleBets(card) {
 }
 // ---------- pot: everyone in the money buys in once; the best result in the round's game takes it ----------
 // Scored by the money's own scoring (moneyGame). Stroke play: lowest gross. Net: lowest net. Stableford: most points. Skins: most skins.
-// Match play: most matches won across the pairings, then most holes up overall.
+// Match play: most holes won outright across the whole group (a tie for best on a hole wins it for nobody).
 // Ties split the pot. It only pays once everyone in it has finished every hole.
 const POT_DEFAULT = (CFG.bets && CFG.bets.pot) || 10;
 function potRows(card) {
@@ -1534,10 +1534,10 @@ function potRows(card) {
   if (gm === "stableford") return P.map(s => { const v = stableford(holeVals(card, s), card.pars, card.sis, null, pops[s]).pts; return { s, k: [v], show: `${v} pt${v === 1 ? "" : "s"}` }; });
   if (gm === "skins") { const sk = cardSkins(card, pops); return P.map(s => { const v = sk.skins[s] || 0; return { s, k: [v], show: `${v} skin${v === 1 ? "" : "s"}` }; }); }
   if (gm === "match") {
-    const w = Object.fromEntries(P.map(s => [s, 0])), up = { ...w };
-    pairsOf(P).forEach(([a, b]) => { const pr = matchPlay(a, b, holeVals(card, a), holeVals(card, b), cardCh(card, a), cardCh(card, b), card.pars, card.sis, pops[a], pops[b]);
-      up[a] += pr.up; up[b] -= pr.up; if (pr.up > 0) w[a]++; else if (pr.up < 0) w[b]++; });
-    return P.map(s => ({ s, k: [w[s], up[s]], show: `${w[s]} won · ${up[s] > 0 ? "+" : ""}${up[s]}` }));
+    // One group count: a hole goes only to the bettor who beats everyone else in the pot on it (any tie = nobody).
+    const vals = Object.fromEntries(P.map(s => [s, holeVals(card, s)])), w = Object.fromEntries(P.map(s => [s, 0]));
+    holeWinSets(P, vals, pops).forEach(x => { if (x && x.length === 1) w[x[0]]++; });
+    return P.map(s => ({ s, k: [w[s]], show: `${w[s]} hole${w[s] === 1 ? "" : "s"} won` }));
   }
   // Stroke (gross) has no strokes in matchPops; net takes the group strokes off.
   return P.map(s => { let t = 0; holeVals(card, s).forEach((v, i) => { if (v != null) t += v - pops[s][i] - card.pars[i]; });

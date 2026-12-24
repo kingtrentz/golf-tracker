@@ -632,7 +632,7 @@ function viewH2H() {
       ${ev.rows.map(r => `<tr class="${ev.winners.includes(r.player) ? "win" : ""}"><td>${dot(r.player)}${esc(pname(r.player))}${ev.winners.includes(r.player) ? (ev.outright ? " 🏅" : " (tie)") : ""}</td><td class="n">${r.gross}</td>${showNet ? `<td class="n">${r.noHcp ? "–" : r.ch}</td><td class="n"><b>${r.net}</b></td>` : ""}${showHw ? `<td class="n"><b>${r.holesWon}</b></td>` : ""}${showPts ? `<td class="n">${r.points ?? "–"}</td>` : ""}</tr>`).join("")}
       </tbody></table>${ev.pairs ? `<div class="mpl">${ev.pairs.map(pr => `<div class="mpr"><span>${esc(pname(pr.a))} v ${esc(pname(pr.b))}</span><b>${esc(pr.text)}</b></div>`).join("")}</div>` : ""}`; })()}
       ${m.bets?.result ? `<div class="cbets"><span>Money</span><b>${m.bets.result.pays.length ? paysText(m.bets.result.pays, true) : "Nobody paid"}</b></div>${m.bets.note ? `<div class="note">${esc(m.bets.note)}</div>` : ""}` : ""}
-      <div class="ed acts"><button class="link" data-act="edit-match" data-id="${m.id}">Edit</button><button class="link" data-act="results" data-id="${m.id}">Edit scores</button>${m.players.length > 1 ? `<button class="link" data-act="money" data-id="${m.id}">Money</button>` : ""}</div>
+      <div class="ed acts"><button class="link" data-act="edit-match" data-id="${m.id}">Edit</button><button class="link" data-act="results" data-id="${m.id}">Edit scores</button>${(() => { const hr = state.rounds.find(r => r.match_id === m.id && r.hole_scores?.length); return hr ? `<button class="link" data-act="reopen" data-id="${hr.id}">Edit hole scores</button>` : ""; })()}${m.players.length > 1 ? `<button class="link" data-act="money" data-id="${m.id}">Money</button>` : ""}</div>
     </div>`;
   }).join("");
 
@@ -2372,7 +2372,36 @@ function roundScorecardView(id) {
     <p class="muted small rscsub">${fmtDate(g.played_on)}${g.tee_name ? ` · ${esc(g.tee_name)} tees` : ""}${pars ? ` · par ${sum(pars)}` : ""}${r0.match_id ? " · match" : g.solo ? " · solo" : ""}</p>
     ${grid(0)}${grid(1)}
     ${pars ? `<div class="legend2"><span><i class="sc-b"></i>birdie or better</span><span><i class="sc-o"></i>bogey or worse</span></div>` : `<p class="hint">No hole pars saved for this course, so holes aren't marked.</p>`}
-    <div class="mpl">${totals}</div>`);
+    <div class="mpl">${totals}</div>
+    <div class="ed acts center"><button class="link" data-act="reopen" data-id="${r0.id}">Edit hole scores</button></div>`);
+}
+// Reopen a posted (or ended) round's live scorecard to fix hole scores. Submitting it again updates the
+// rounds it posted (and the match result and money) instead of adding new ones (see __meta.reopened in submit).
+async function reopenCard(roundId) {
+  const r0 = [...state.rounds, ...state.guestRounds].find(r => r.id === roundId); if (!r0) return;
+  const fits = c => c.status === "done" && (r0.match_id ? c.match_id === r0.match_id : c.played_on === r0.played_on && c.players.includes(r0.player));
+  let card;
+  try {
+    if (DEMO) card = [...state.cards].reverse().find(fits);
+    else {
+      let q = sb.from("cards").select("*").eq("status", "done");
+      q = r0.match_id ? q.eq("match_id", r0.match_id) : q.eq("played_on", r0.played_on).contains("players", [r0.player]);
+      const { data, error } = await q.order("created_at", { ascending: false }).limit(1);
+      if (error) throw error;
+      card = data?.[0];
+    }
+  } catch (err) { return toast("Couldn't load the scorecard: " + errMsg(err)); }
+  if (!card) return toast("No hole-by-hole scorecard was saved for this round. Use Edit to change the final score.");
+  if (state.cards.some(c => c.id !== card.id && c.status === "live" && c.played_on === card.played_on && c.players.some(s => card.players.includes(s))))
+    return toast("Finish or end the live scorecard first, then reopen this one.");
+  if (!confirm("Reopen this scorecard to fix hole scores? When you're done, tap Submit round again: the posted rounds, match result and money update instead of being added twice.")) return;
+  try {
+    const meta = { ...(card.scores?.__meta || {}), reopened: true };
+    await save("cards", { status: "live", scores: { ...card.scores, __meta: meta } }, card.id);
+    if (DEMO) { const c = state.cards.find(x => x.id === card.id); if (c) c.scores.__meta = meta; }
+    closeModal(); await loadData(); location.hash = "card/" + card.id;
+    toast("Scorecard reopened. Tap a hole on the Scorecard tab to fix it.");
+  } catch (err) { toast("Couldn't reopen: " + errMsg(err)); }
 }
 
 // ---------- guests (saved in a hidden list, picked or added at round start) ----------
@@ -2701,13 +2730,18 @@ function finishForm(id) {
             players: fam, status: "scheduled", scoring: card.scoring || "match", title_match: titleCard && PLAYERS.every(p => fam.includes(p.slug)) });
           await save("cards", { match_id: matchId }, id); card.match_id = matchId;
         }
+        // A reopened card updates the rounds it posted before (same player, day and match) instead of adding new ones.
+        const reopened = !!card.scores?.__meta?.reopened;
+        const prior = s => { if (!reopened) return null;
+          const hit = [...state.rounds, ...state.guestRounds].filter(r => r.player === s && r.played_on === card.played_on && (r.match_id || null) === (matchId || null) && r.hole_scores?.length);
+          return (hit.find(r => r.course_name === c.course_name) || (hit.length === 1 ? hit[0] : null))?.id || null; };
         for (const x of done) {
           const cc = { ...card, rating: c.rating, slope: c.slope, par: c.par };
           await save("rounds", { player: x.s, played_on: card.played_on, holes: n, score: x.t.gross, hole_scores: holeVals(card, x.s), points: cardPts(cc, x.s).pts,
             course_name: c.course_name, tee_name: c.tee_name, rating: c.rating, slope: c.slope, par: n === 9 && c.par >= 50 ? parSum : c.par, course_id, match_id: matchId,
             ...(cardDrives(card)[x.s]?.some(v => v != null) ? { drives: card.pars.map((_, i) => cardDrives(card)[x.s][i] ?? null) } : {}),
             ...roundStats(card, x.s),
-            ...(isGuest(x.s) ? { notes: "Guest: " + pname(x.s) } : {}) });
+            ...(isGuest(x.s) ? { notes: "Guest: " + pname(x.s) } : {}) }, prior(x.s));
         }
         const gNames = Object.fromEntries(card.players.filter(isGuest).map(s => [s, { name: pname(s) }]));
         if (matchId && famDone.length >= 2) await save("matches", { status: "final", course_name: c.course_name, tee_name: c.tee_name, rating: c.rating, slope: c.slope, par: c.par, course_id,
@@ -2774,6 +2808,7 @@ document.addEventListener("click", e => {
   if (act === "money") moneyForm(state.matches.find(m => m.id === id));
   if (act === "guest") guestForm(id || null);
   if (act === "rsc") roundScorecardView(id);
+  if (act === "reopen") reopenCard(id);
   if (act === "card-del") { if (confirm("Delete this scorecard? Scores on it are lost.")) remove("cards", id).then(async () => { await loadData(); location.hash = "h2h"; toast("Deleted."); }).catch(err => toast(errMsg(err))); }
   if (["hole", "sc", "par", "theme", "ctab", "stat"].includes(act)) cardAction(act, b);
   if (act === "yds") ydToggle();

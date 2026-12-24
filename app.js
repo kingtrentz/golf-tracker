@@ -189,8 +189,8 @@ function evalMatch(m) {
       return matchPlay(a, b, A.holes, B.holes, roundCh(A.idx, A.r, n), roundCh(B.idx, B.r, n), pars, c.sis, gp[a], gp[b]);
     });
     const wins = Object.fromEntries(rows.map(x => [x.player, pairs.filter(p => p.winner === x.player).length]));
-    // Two players: whoever won the match. Three or more: most holes won (ties for the best net on a hole count
-    // for everyone tied, unless the whole group tied). Head to head still reads each pair's own match.
+    // Two players: whoever won the match. Three or more: most holes won outright (any tie for the best net
+    // on a hole is no blood). Head to head still reads each pair's own match.
     if (rows.length > 2) {
       const P = rows.map(x => x.player), hw = holesWon(P, holeWinSets(P, Object.fromEntries(rows.map(x => [x.player, x.holes])), gp));
       rows.forEach(x => x.holesWon = hw[x.player]);
@@ -1422,16 +1422,16 @@ function holeWinners(card, pops) {
     return w.length === 1 ? w[0][0] : null;
   });
 }
-// Holes won with 3 or more players: everyone tied for the best net score on a hole wins it,
-// as long as they beat at least one other player. A hole is only halved when everyone ties.
-// Per hole: undefined until everyone has a score, [] when halved, else the winners.
+// Holes won with 3 or more players: a hole goes only to the one player with the best net score.
+// Any tie for best is no blood (nobody wins it).
+// Per hole: undefined until everyone has a score, [] when no blood, else [winner].
 function holeWinSets(players, vals, pops) {
   const n = vals[players[0]]?.length || 0;
   return [...Array(n).keys()].map(i => {
     if (players.length < 2 || players.some(p => vals[p][i] == null)) return undefined;
     const nets = players.map(p => [p, vals[p][i] - (pops?.[p]?.[i] || 0)]);
     const best = Math.min(...nets.map(x => x[1])), w = nets.filter(x => x[1] === best).map(x => x[0]);
-    return w.length === players.length ? [] : w;
+    return w.length === 1 ? w : [];
   });
 }
 const holesWon = (players, sets) => Object.fromEntries(players.map(p => [p, sets.filter(w => w && w.includes(p)).length]));
@@ -2114,7 +2114,7 @@ function viewCard(id) {
         <button class="nav" data-act="hole" data-v="${hole - 1}" ${hole === 0 ? "disabled" : ""} aria-label="Previous hole">‹</button>
         <div class="hnum"><div class="hn">Hole ${hole + 1}</div><button class="parbtn" data-act="cardsc" data-id="${id}">Par ${card.pars[hole]} · Hcp ${si[hole]}<span data-ryds="${id}:${hole}">${ydRoughText(card, hole)}</span></button>
           <button class="yds" data-act="yds" data-yds="${id}:${hole}">${ydText(card, hole)}</button>
-          <div class="popline">${wset[hole] !== undefined ? (wset[hole].length ? `<span class="hwin">${wset[hole].map(p => esc(pname(p))).join(", ").replace(/, ([^,]*)$/, " & $1")} ${wset[hole].length > 1 ? "win" : "wins"} the hole</span>` : `<span class="hhalf">Hole halved</span>`) : ""}${(() => { if (wset[hole] !== undefined) return ""; const g = card.players.filter(p => pops[p][hole] > 0); return card.players.length < 2 ? "" : g.length ? `${g.map(p => esc(pname(p))).join(" & ")} ${g.length > 1 ? "stroke" : "strokes"} here` : "No strokes here"; })()}</div></div>
+          <div class="popline">${wset[hole] !== undefined ? (wset[hole].length ? `<span class="hwin">${wset[hole].map(p => esc(pname(p))).join(", ").replace(/, ([^,]*)$/, " & $1")} ${wset[hole].length > 1 ? "win" : "wins"} the hole</span>` : `<span class="hhalf">No blood</span>`) : ""}${(() => { if (wset[hole] !== undefined) return ""; const g = card.players.filter(p => pops[p][hole] > 0); return card.players.length < 2 ? "" : g.length ? `${g.map(p => esc(pname(p))).join(" & ")} ${g.length > 1 ? "stroke" : "strokes"} here` : "No strokes here"; })()}</div></div>
         <button class="nav" data-act="hole" data-v="${hole + 1}" ${hole === n - 1 ? "disabled" : ""} aria-label="Next hole">›</button>
       </div>
       ${statNag(card, hole)}

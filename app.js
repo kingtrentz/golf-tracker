@@ -1889,26 +1889,41 @@ function liveStrip() {
 }
 
 const pending = {}; // cardId -> Set of player slugs (or "__pars") waiting to save
+// rev[cardId][slug] goes up on every local change and every finished save of that row. A save only clears
+// the row if nothing changed while it was sending, and a poll only takes the server's copy of a row that
+// didn't change while the poll was out (otherwise an older server copy would undo a tap, then come back).
+const rev = {};
+const bumpRev = (id, s) => { const r = rev[id] ||= {}; r[s] = (r[s] || 0) + 1; return r[s]; };
 let saveTimer = null, pollTimer = null;
 function setSaveState(txt, cls = "") { const el = $("#savestate"); if (el) { el.textContent = txt; el.className = "savestate " + cls; } }
 function queueSave(card, slug) {
-  (pending[card.id] ||= new Set()).add(slug);
+  (pending[card.id] ||= new Set()).add(slug); bumpRev(card.id, slug);
   try { localStorage.setItem("golf_card_" + card.id, JSON.stringify({ scores: card.scores, pars: card.pars })); } catch (e) { /* full */ }
   setSaveState("Saving…");
   clearTimeout(saveTimer); saveTimer = setTimeout(flushSaves, 500);
 }
+// One save run at a time, so an older score can never land on the server after a newer one.
+// A caller that finds a run going waits for it, then runs its own (so Submit still waits for every score).
+let flushP = null;
 async function flushSaves() {
+  while (flushP) await flushP;
+  flushP = flushOnce().finally(() => { flushP = null; });
+  return flushP;
+}
+async function flushOnce() {
   for (const id of Object.keys(pending)) {
     const card = cardById(id); const set = pending[id];
     if (!card || !set.size) continue;
     try {
       for (const s of [...set]) {
         if (DEMO) { set.delete(s); continue; }
-        const parsOnly = s === "__pars";
+        const parsOnly = s === "__pars", sent = rev[id]?.[s] || 0;
         const { error } = await sb.rpc("gt_card_score", { p: state.phrase || "", cid: id, slug: parsOnly ? null : s, vals: parsOnly ? null : s === "__drives" ? cardDrives(card) : s === "__stats" ? cardStats(card) : holeVals(card, s), pars: card.pars });
         if (error) throw error;
-        set.delete(s);
+        if ((rev[id]?.[s] || 0) === sent) set.delete(s); // a tap landed while saving: keep it queued
+        bumpRev(id, s);
       }
+      if (set.size) { clearTimeout(saveTimer); saveTimer = setTimeout(flushSaves, 300); continue; }
       if (!set.size) { delete pending[id]; localStorage.removeItem("golf_card_" + id); }
       setSaveState("Saved ✓", "ok");
     } catch (e) {
@@ -1922,6 +1937,7 @@ async function flushSaves() {
 // Pull the latest card from the server but keep anything this phone hasn't saved yet.
 async function pullCard(id) {
   if (DEMO) return;
+  const before = { ...(rev[id] || {}) };
   const { data, error } = await sb.from("cards").select("*").eq("id", id).maybeSingle();
   if (error) return; // offline or a hiccup: keep what we have
   if (!data || data.status !== "live") { // deleted or ended elsewhere
@@ -1931,8 +1947,9 @@ async function pullCard(id) {
   const mine = pending[id] || new Set();
   const local = cardById(id);
   if (local) {
-    for (const s of mine) if (s !== "__pars") data.scores[s] = local.scores[s];
-    if (mine.has("__pars")) data.pars = local.pars;
+    const keep = new Set([...mine, ...Object.keys(rev[id] || {}).filter(s => rev[id][s] !== before[s])]);
+    for (const s of keep) if (s !== "__pars" && local.scores?.[s] !== undefined) data.scores[s] = local.scores[s];
+    if (keep.has("__pars")) data.pars = local.pars;
     Object.assign(local, data);
   } else if (data.status === "live") state.cards.push(data);
   noteGuests(cardGuests(data));
@@ -2140,7 +2157,7 @@ function viewCard(id) {
         </div>`;
       }).join("")}
       ${driveBar(card, hole)}
-      <div class="hfoot"><span><span id="savestate" class="savestate"></span><span id="autoadv" class="autoadv">${cardAction._advFor === id + ":" + hole ? `Hole ${hole + 2} next…` : ""}</span></span>${hole < n - 1 ? `<button class="primary" data-act="hole" data-v="${hole + 1}">Next hole ›</button>` : `<button class="primary" data-act="finish" data-id="${id}">Submit round</button>`}</div>
+      <div class="hfoot"><span><span id="savestate" class="savestate"></span></span>${hole < n - 1 ? `<button class="primary" data-act="hole" data-v="${hole + 1}">Next hole ›</button>` : `<button class="primary" data-act="finish" data-id="${id}">Submit round</button>`}</div>
     </section>` : `<p class="hint center">Updates by itself. Tap Enter scores to keep score.</p>`;
 
   const grid = half => {
@@ -2182,19 +2199,19 @@ function firstOpenHole(card) {
   return n - 1;
 }
 
-const ADV_MS = 1600, HOLE_SETTLE_MS = 450;
+const HOLE_SETTLE_MS = 450;
 function goHole(id, h) {
   // Remember the hole being left (this phone) so the card can remind about its putts, GIR and FIR.
   const was = localStorage.getItem("golf_hole_" + id);
   if (was !== null && Number(was) !== h) localStorage.setItem("golf_prevhole_" + id, was);
   viewCard._tab = "game"; viewCard._tabFor = id;
-  clearTimeout(cardAction._adv); cardAction._advFor = null; cardAction._moved = Date.now();
+  cardAction._moved = Date.now();
   localStorage.setItem("golf_hole_" + id, h); render();
 }
 function cardAction(act, b) {
   if (act === "theme") { window.toggleTheme?.(); render(); return; }
   const id = state.cardId; const card = cardById(id); if (!card) return;
-  // Right after the hole changes (a tap or the auto-advance), ignore taps for a moment so quick
+  // Right after the hole changes, ignore taps for a moment so quick
   // taps meant for the old hole don't land on the new one or skip a hole.
   if ((act === "hole" || act === "sc" || act === "stat") && Date.now() - (cardAction._moved || 0) < HOLE_SETTLE_MS) return;
   if (act === "hole") { goHole(id, Number(b.dataset.v)); return; }
@@ -2206,42 +2223,17 @@ function cardAction(act, b) {
     // Pin the hole being scored. Without this, a phone that never stored a hole (card started on
     // another phone) follows "first open hole" and jumps the instant the last score goes in.
     localStorage.setItem("golf_hole_" + id, hole);
-    const key = id + ":" + hole;
-    const allIn = () => card.players.every(p => holeVals(card, p)[hole] != null);
-    const wasIn = allIn(), armed = cardAction._advFor === key;
     const arr = holeVals(card, s); const par = card.pars[hole];
     let v = arr[hole];
     if (d === 0) v = v == null ? par : v; else v = Math.min(15, Math.max(1, (v ?? par) + d));
+    // The card stays on this hole: Next hole › (or a hole number) moves on. No auto-advance.
     arr[hole] = v; card.scores = { ...card.scores, [s]: arr };
-    clearTimeout(cardAction._adv);
-    // Auto-advance only when this tap fills the last empty score on the hole (or one is already
-    // counting down, and this tap restarts it). Fixing a hole that was already complete stays put.
-    cardAction._advFor = hole < card.pars.length - 1 && allIn() && (!wasIn || armed) ? key : null;
     render(); queueSave(card, s);
-    if (cardAction._advFor === key) {
-      cardAction._adv = setTimeout(() => {
-        if (cardAction._advFor !== key) return;
-        cardAction._advFor = null;
-        if (state.tab !== "card" || state.cardId !== id || Number(localStorage.getItem("golf_hole_" + id) ?? hole) !== hole) return;
-        goHole(id, hole + 1);
-      }, ADV_MS);
-    }
   }
   if (act === "stat") {
     const hole = Number(localStorage.getItem("golf_hole_" + id) ?? firstOpenHole(card));
     localStorage.setItem("golf_hole_" + id, hole);
     tapStat(card, b.dataset.s, b.dataset.k, hole, Number(b.dataset.d || 0));
-    // A stat tap while "Hole N next…" is counting down restarts the wait, like a score tap does.
-    const key = id + ":" + hole;
-    if (cardAction._advFor === key) {
-      clearTimeout(cardAction._adv);
-      cardAction._adv = setTimeout(() => {
-        if (cardAction._advFor !== key) return;
-        cardAction._advFor = null;
-        if (state.tab !== "card" || state.cardId !== id || Number(localStorage.getItem("golf_hole_" + id) ?? hole) !== hole) return;
-        goHole(id, hole + 1);
-      }, ADV_MS);
-    }
     render(); return;
   }
   if (act === "par") {
